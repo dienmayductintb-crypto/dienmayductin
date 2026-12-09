@@ -184,6 +184,7 @@
     let posPaymentMethod = 'Tiền mặt';
     let posOrderDate = '';
     let posPaidInput = '';
+    let posNote = '';
 
     let posDraftCounter = 1;
     const createEmptyDraft = (num) => ({
@@ -197,7 +198,8 @@
       discount: 0,
       paymentMethod: 'Tiền mặt',
       orderDate: '',
-      paidInput: ''
+      paidInput: '',
+      note: ''
     });
     let posDrafts = [createEmptyDraft(1)];
     let activePosDraftIdx = 0;
@@ -214,6 +216,7 @@
       d.paymentMethod = posPaymentMethod;
       d.orderDate = posOrderDate;
       d.paidInput = posPaidInput;
+      d.note = posNote;
     }
 
     function loadDraftToGlobals(idx) {
@@ -228,6 +231,7 @@
       posPaymentMethod = d.paymentMethod || 'Tiền mặt';
       posOrderDate = d.orderDate || '';
       posPaidInput = d.paidInput || '';
+      posNote = d.note || '';
     }
 
     function getReservedSerialsByOtherDrafts() {
@@ -672,13 +676,13 @@ function appendOrderToMainSheet(ss, order) {
   var main = ss.getSheetByName('Đơn Hàng Mới');
   if (!main) {
     main = ss.insertSheet('Đơn Hàng Mới');
-    main.appendRow(['Ngày bán', 'Mã đơn', 'Khách hàng', 'SĐT', 'Địa chỉ', 'Mã SP', 'Tên sản phẩm', 'Serial / -CHUNG', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Thanh toán']);
+    main.appendRow(['Ngày bán', 'Mã đơn', 'Khách hàng', 'SĐT', 'Địa chỉ', 'Mã SP', 'Tên sản phẩm', 'Serial / -CHUNG', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Thanh toán', 'Ghi chú']);
   }
   var items = order.items || [];
   for (var i = 0; i < items.length; i++) {
     var it = items[i];
     var snText = (it.serials && it.serials.length) ? it.serials.join(', ') : (it.sku + '-CHUNG');
-    main.appendRow([order.date, order.id, order.customerName, order.phone || '', order.address || '', it.sku, it.name, snText, it.qty, it.unitPrice, it.qty * it.unitPrice, order.paymentMethod]);
+    main.appendRow([order.date, order.id, order.customerName, order.phone || '', order.address || '', it.sku, it.name, snText, it.qty, it.unitPrice, it.qty * it.unitPrice, order.paymentMethod, order.note || '']);
   }
 }
 function jsonOut(obj) {
@@ -1614,6 +1618,7 @@ function jsonOut(obj) {
                               <span>Đơn giá:</span>
                               <input type="text" inputmode="numeric" data-pid="${p.id}" value="${fmtMoneyInputVal(uPrice)}" class="money-input pos-price-input w-28 px-1.5 py-0.5 text-xs font-bold bg-white border border-slate-200 rounded text-right">
                               <span>× ${item.qty} = <b class="text-slate-800">${fmtVND(uPrice * item.qty)}</b></span>
+                              ${uPrice === 0 ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">Tặng 0₫ (giữ giá bán cũ)</span>' : ''}
                             </div>
                           </div>
                           <button data-pid="${p.id}" class="pos-remove-btn text-slate-400 hover:text-rose-600 p-1"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
@@ -1669,6 +1674,11 @@ function jsonOut(obj) {
               <div>
                 <label class="block text-xs text-slate-500 mb-1">Khách thanh toán (Để trống = Thu đủ ${fmtVND(grandTotal)})</label>
                 <input id="posPaidInput" type="text" inputmode="numeric" placeholder="${fmtMoneyInputVal(grandTotal)}" value="${fmtMoneyInputVal(posPaidInput)}" class="money-input w-full text-sm font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              </div>
+
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Ghi chú đơn hàng (nhắc nhở khách / quà tặng ngoài kho)</label>
+                <textarea id="posOrderNoteInput" rows="2" placeholder="VD: Giao sau 17h, tặng kèm ấm siêu tốc / giá treo không có trong kho..." class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">${posNote}</textarea>
               </div>
 
               <div class="bg-slate-50 rounded-xl p-3 space-y-1.5 text-xs">
@@ -1909,6 +1919,8 @@ function jsonOut(obj) {
       document.getElementById('posDiscountInput').addEventListener('change', (e) => { posDiscount = parseMoneyVal(e.target.value); renderPOS(container); lucide.createIcons(); });
       document.getElementById('posPayMethodSelect').addEventListener('change', (e) => { posPaymentMethod = e.target.value; });
       document.getElementById('posPaidInput').addEventListener('change', (e) => { posPaidInput = e.target.value.replace(/\D/g, '') === '' ? '' : String(parseMoneyVal(e.target.value)); renderPOS(container); lucide.createIcons(); });
+      const noteEl = document.getElementById('posOrderNoteInput');
+      if (noteEl) noteEl.addEventListener('input', (e) => { posNote = e.target.value; });
       const posDateEl = document.getElementById('posOrderDateInput');
       if (posDateEl) posDateEl.addEventListener('change', (e) => { posOrderDate = e.target.value; });
 
@@ -2126,7 +2138,7 @@ function jsonOut(obj) {
         total: grandTotal,
         paidAmount: Math.min(grandTotal, paidVal),
         paymentMethod: debtVal > 0 ? `${posPaymentMethod} (Ghi nợ)` : posPaymentMethod,
-        note: '',
+        note: posNote.trim(),
         items: orderItems
       };
 
@@ -2183,6 +2195,7 @@ function jsonOut(obj) {
               <div><span class="text-slate-500">Khách hàng:</span> <b>${order.customerName}</b></div>
               <div><span class="text-slate-500">SĐT:</span> <b>${phone}</b></div>
               ${addr ? `<div class="col-span-2"><span class="text-slate-500">Địa chỉ:</span> ${addr}</div>` : ''}
+              ${order.note ? `<div class="col-span-2 text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1"><span class="font-semibold">Ghi chú:</span> ${order.note}</div>` : ''}
             </div>
             <table class="w-full text-xs border-collapse">
               <thead>
@@ -3629,7 +3642,7 @@ function jsonOut(obj) {
       const q = orderSearch.trim().toLowerCase();
       const filtered = state.orders.filter(o => {
         const mFilter = orderFilter === 'all' || (orderFilter === 'debt' && o.total > o.paidAmount) || (orderFilter === 'paid' && o.total <= o.paidAmount);
-        const mSearch = !q || o.id.toLowerCase().includes(q) || o.customerName.toLowerCase().includes(q) || (o.phone || '').includes(q);
+        const mSearch = !q || fuzzyMatch(`${o.id} ${o.customerName} ${o.phone || ''} ${o.note || ''}`, q);
         return mFilter && mSearch;
       });
       const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -3677,6 +3690,7 @@ function jsonOut(obj) {
                         <td class="px-4 py-3">
                           <div class="font-medium text-slate-900">${o.customerName}</div>
                           <div class="text-xs text-slate-400">${o.phone || ''}</div>
+                          ${o.note ? `<div class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 mt-0.5 inline-block">📝 ${o.note}</div>` : ''}
                         </td>
                         <td class="px-4 py-3 text-xs text-slate-600">${o.items.length} SP</td>
                         <td class="px-4 py-3 text-right font-bold text-slate-900">${fmtVND(o.total)}</td>
