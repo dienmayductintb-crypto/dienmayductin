@@ -741,9 +741,12 @@ function jsonOut(obj) {
       }, 3200);
     }
 
-    function openModal({ title, bodyHtml, footerHtml = '', maxWidth = 'max-w-2xl' }) {
+    function openModal({ title, bodyHtml, footerHtml = '', maxWidth = 'max-w-2xl', closeOnBackdrop = true, hideCloseBtn = false }) {
       const overlay = document.getElementById('modalOverlay');
       const box = document.getElementById('modalBox');
+      overlay.dataset.closeOnBackdrop = closeOnBackdrop ? '1' : '0';
+      const closeBtn = document.getElementById('modalCloseBtn');
+      if (closeBtn) closeBtn.classList.toggle('hidden', Boolean(hideCloseBtn));
       box.className = `bg-white rounded-2xl shadow-2xl w-full ${maxWidth} max-h-[90vh] flex flex-col overflow-hidden border border-slate-200`;
       document.getElementById('modalTitle').textContent = title;
       document.getElementById('modalBody').innerHTML = bodyHtml;
@@ -1005,7 +1008,7 @@ function jsonOut(obj) {
 
       document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
       document.getElementById('modalOverlay').addEventListener('click', (e) => {
-        if (e.target.id === 'modalOverlay') closeModal();
+        if (e.target.id === 'modalOverlay' && e.currentTarget.dataset.closeOnBackdrop !== '0') closeModal();
       });
 
       document.getElementById('switchRoleBtn').addEventListener('click', openSwitchRoleModal);
@@ -3121,6 +3124,8 @@ function jsonOut(obj) {
       openModal({
         title: 'Thêm sản phẩm mới (Hỗ trợ quét Serial ban đầu)',
         maxWidth: 'max-w-lg',
+        closeOnBackdrop: false,
+        hideCloseBtn: true,
         bodyHtml: `
           <div class="space-y-3 text-sm">
             <div>
