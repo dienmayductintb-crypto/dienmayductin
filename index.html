@@ -248,6 +248,7 @@
     let auditActualMap = {};
     let impSelectedProdId = '';
     let impSupplierQuery = '';
+    let impDraftItems = [];
 
     function resetSearchInputs() {
       posSearch = '';
@@ -274,6 +275,16 @@
       const c = String(code || '').trim().toLowerCase();
       if (!c) return null;
       return state.products.find(pr => (pr.serials || []).some(s => s.code.toLowerCase() === c)) || null;
+    }
+    function findSpecialCharInSerial(code) {
+      const c = String(code || '').trim();
+      const bad = c.match(/[^A-Za-z0-9]/g);
+      return bad ? [...new Set(bad)].join(' ') : '';
+    }
+    function findSerialInDraftImports(code) {
+      const c = String(code || '').trim().toLowerCase();
+      if (!c) return null;
+      return impDraftItems.find(it => (it.serials || []).some(s => s.toLowerCase() === c)) || null;
     }
     function findExistingSkuProduct(sku) {
       const k = String(sku || '').trim().toLowerCase();
@@ -2535,26 +2546,27 @@ function jsonOut(obj) {
         return;
       }
 
+      const draftTotalQty = impDraftItems.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
+      const draftTotalCost = impDraftItems.reduce((sum, it) => sum + (Number(it.qty) || 0) * (Number(it.unitCost) || 0), 0);
+
       el.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div class="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-            <h3 class="font-bold text-slate-900">Tạo phiếu nhập kho mới (Hỗ trợ quét Serial)</h3>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div class="relative">
-                <label class="block text-xs font-medium text-slate-600 mb-1">Nhà cung cấp (Gõ tìm hoặc nhập mới)</label>
-                <input id="impSupplierInput" type="text" value="${impSupplierQuery}" placeholder="Gõ tên NCC (để trống gợi ý khi chưa nhập)..." autocomplete="off" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                <div id="impSupSuggest" class="hidden absolute z-20 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-48 overflow-y-auto divide-y divide-slate-100 text-xs"></div>
+          <!-- Cột trái: Chọn sản phẩm & quét nhiều Serial để thêm vào đơn chờ -->
+          <div class="lg:col-span-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-bold text-slate-900">1. Thêm sản phẩm vào đơn chờ</h3>
+              <span class="text-xs text-slate-500">Hỗ trợ nhiều SP · Nhiều Serial</span>
+            </div>
+
+            <div class="relative">
+              <label class="block text-xs font-medium text-slate-600 mb-1">Tìm & chọn sản phẩm nhập</label>
+              <div class="flex gap-1.5">
+                <input id="impProdFilter" type="text" placeholder="Gõ tên/mã SP để hiện gợi ý..." autocomplete="off" class="flex-1 text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <button type="button" id="impScanProdBtn" title="Quét mã sản phẩm bằng Camera" class="px-3 py-2 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold hover:bg-indigo-100 inline-flex items-center gap-1 shrink-0">
+                  <i data-lucide="scan-line" class="w-3.5 h-3.5"></i> Quét mã
+                </button>
               </div>
-              <div class="relative">
-                <label class="block text-xs font-medium text-slate-600 mb-1">Tìm & chọn sản phẩm nhập</label>
-                <div class="flex gap-1.5">
-                  <input id="impProdFilter" type="text" placeholder="Gõ tên/mã SP để hiện gợi ý..." autocomplete="off" class="flex-1 text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                  <button type="button" id="impScanProdBtn" title="Quét mã sản phẩm bằng Camera" class="px-3 py-2 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold hover:bg-indigo-100 inline-flex items-center gap-1 shrink-0">
-                    <i data-lucide="scan-line" class="w-3.5 h-3.5"></i> Quét mã
-                  </button>
-                </div>
-                <div id="impProdSuggest" class="hidden absolute z-20 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100 text-xs"></div>
-              </div>
+              <div id="impProdSuggest" class="hidden absolute z-20 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100 text-xs"></div>
             </div>
 
             <div id="impSelectedProdBadge" class="hidden px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs flex items-center justify-between">
@@ -2563,42 +2575,108 @@ function jsonOut(obj) {
             </div>
 
             <div id="impDynamicArea" class="space-y-3">
-              <div class="text-xs text-slate-400 text-center py-4 border border-dashed border-slate-200 rounded-xl">
-                Gõ tên/mã sản phẩm hoặc bấm <b>Quét mã</b> ở trên để chọn hàng nhập kho.
+              <div class="text-xs text-slate-400 text-center py-5 border border-dashed border-slate-200 rounded-xl">
+                Gõ tên/mã sản phẩm hoặc bấm <b>Quét mã</b> ở trên để chọn hàng thêm vào phiếu nhập.
               </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label class="block text-xs font-medium text-slate-600 mb-1">Đơn giá nhập gần nhất (VNĐ)</label>
-                <input id="impCostInput" type="number" min="0" placeholder="Nhập đơn giá..." class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
-              </div>
-              <div>
-                <label class="block text-xs font-medium text-slate-600 mb-1">Thanh toán ngay cho NCC (VNĐ)</label>
-                <input id="impPaidInput" type="number" min="0" placeholder="Để trống = Trả đủ" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
-              </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Đơn giá nhập gần nhất cho SP này (VNĐ)</label>
+              <input id="impCostInput" type="number" min="0" placeholder="Nhập đơn giá..." class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
             </div>
 
-            <button id="submitImportBtn" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-700">
-              Xác nhận nhập kho
+            <button type="button" id="addImpDraftBtn" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-semibold text-sm hover:bg-emerald-700 inline-flex items-center justify-center gap-1.5 shadow-xs">
+              <i data-lucide="plus-circle" class="w-4 h-4"></i> Thêm sản phẩm vào đơn chờ
             </button>
           </div>
 
-          <div class="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3">
-            <h3 class="font-bold text-slate-900">Phiếu nhập mới tạo trong phiên</h3>
-            <div class="space-y-2.5 max-h-96 overflow-y-auto">
-              ${state.imports.length === 0 ? '<div class="text-xs text-slate-400">Chưa có phiếu nhập mới nào được tạo.</div>' : state.imports.map(imp => `
-                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1">
-                  <div class="flex justify-between font-bold text-slate-900">
-                    <span>${imp.id} · ${imp.date}</span>
-                    <span class="text-indigo-700">${fmtVND(imp.totalCost)}</span>
-                  </div>
-                  <div class="text-slate-500">NCC: ${imp.supplierName}</div>
-                  ${imp.items.map(it => `
-                    <div class="text-slate-700">• ${it.name} (SL: ${it.qty})${it.serials.length ? ` — <span class="font-mono text-indigo-600">${it.serials.join(', ')}</span>` : ''}</div>
-                  `).join('')}
+          <!-- Cột phải: Đơn chờ nhập kho (kiểu Sapo) & Lịch sử phiếu nhập -->
+          <div class="lg:col-span-6 space-y-5">
+            <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <h3 class="font-bold text-slate-900">2. Đơn chờ nhập kho</h3>
+                  <p class="text-xs text-slate-500">${impDraftItems.length} mặt hàng · Tổng SL: ${draftTotalQty}</p>
                 </div>
-              `).join('')}
+                ${impDraftItems.length > 0 ? `<button type="button" id="clearImpDraftBtn" class="text-xs font-semibold text-rose-600 hover:underline">Xóa đơn chờ</button>` : ''}
+              </div>
+
+              <div class="relative">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Nhà cung cấp (Gõ tìm hoặc nhập mới)</label>
+                <input id="impSupplierInput" type="text" value="${impSupplierQuery}" placeholder="Gõ tên NCC (để trống gợi ý khi chưa nhập)..." autocomplete="off" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <div id="impSupSuggest" class="hidden absolute z-20 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-48 overflow-y-auto divide-y divide-slate-100 text-xs"></div>
+              </div>
+
+              <div id="impDraftList" class="space-y-2.5 max-h-72 overflow-y-auto">
+                ${impDraftItems.length === 0
+                  ? '<div class="text-xs text-slate-400 text-center py-6 border border-dashed border-slate-200 rounded-xl">Chưa có sản phẩm nào trong đơn chờ. Hãy chọn sản phẩm bên trái và bấm <b>Thêm sản phẩm vào đơn chờ</b>.</div>'
+                  : impDraftItems.map((it, idx) => `
+                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
+                      <div class="flex items-start justify-between gap-2">
+                        <div>
+                          <div class="font-bold text-slate-900">${it.sku} — ${it.name}</div>
+                          <div class="text-slate-500">${it.hasSerial ? `Có Serial (${it.serials.length} mã)` : 'Hàng không Serial'}</div>
+                        </div>
+                        <button type="button" data-rm-draft="${idx}" class="text-rose-500 hover:text-rose-700 font-bold px-1.5 py-0.5 rounded hover:bg-rose-50" title="Xóa khỏi đơn chờ">✕</button>
+                      </div>
+                      <div class="grid grid-cols-3 gap-2 items-center">
+                        <div>
+                          <span class="text-[11px] text-slate-500 block">Số lượng</span>
+                          ${it.hasSerial
+                            ? `<span class="font-bold text-slate-800">${it.qty} ${it.unit}</span>`
+                            : `<input type="number" min="1" value="${it.qty}" data-draft-qty="${idx}" class="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold">`
+                          }
+                        </div>
+                        <div>
+                          <span class="text-[11px] text-slate-500 block">Đơn giá nhập</span>
+                          <input type="number" min="0" value="${it.unitCost}" data-draft-cost="${idx}" class="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold">
+                        </div>
+                        <div class="text-right">
+                          <span class="text-[11px] text-slate-500 block">Thành tiền</span>
+                          <span class="font-bold text-indigo-700">${fmtVND((Number(it.qty) || 0) * (Number(it.unitCost) || 0))}</span>
+                        </div>
+                      </div>
+                      ${it.serials.length ? `
+                        <div class="flex flex-wrap gap-1 pt-1 border-t border-slate-200/70">
+                          ${it.serials.map((s, sIdx) => `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700 font-mono text-[11px]">${s}<button type="button" data-rm-draft-ser="${idx}:${sIdx}" class="text-slate-400 hover:text-rose-600 font-sans font-bold" title="Xóa Serial này">×</button></span>`).join('')}
+                        </div>
+                      ` : ''}
+                    </div>
+                  `).join('')
+                }
+              </div>
+
+              <div class="pt-3 border-t border-slate-200 space-y-3">
+                <div class="flex items-center justify-between text-sm">
+                  <span class="font-semibold text-slate-700">Tổng tiền phiếu nhập:</span>
+                  <span class="text-lg font-extrabold text-indigo-700">${fmtVND(draftTotalCost)}</span>
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-600 mb-1">Thanh toán ngay cho NCC (VNĐ)</label>
+                  <input id="impPaidInput" type="number" min="0" placeholder="Để trống = Trả đủ ${draftTotalCost ? fmtVND(draftTotalCost) : ''}" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                </div>
+                <button type="button" id="submitImportBtn" ${impDraftItems.length === 0 ? 'disabled' : ''} class="w-full py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed">
+                  Xác nhận nhập kho (${impDraftItems.length} mặt hàng · ${draftTotalQty} SP)
+                </button>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3">
+              <h3 class="font-bold text-slate-900">Phiếu nhập mới tạo trong phiên</h3>
+              <div class="space-y-2.5 max-h-64 overflow-y-auto">
+                ${state.imports.length === 0 ? '<div class="text-xs text-slate-400">Chưa có phiếu nhập mới nào được tạo.</div>' : state.imports.map(imp => `
+                  <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1">
+                    <div class="flex justify-between font-bold text-slate-900">
+                      <span>${imp.id} · ${imp.date}</span>
+                      <span class="text-indigo-700">${fmtVND(imp.totalCost)}</span>
+                    </div>
+                    <div class="text-slate-500">NCC: ${imp.supplierName}</div>
+                    ${imp.items.map(it => `
+                      <div class="text-slate-700">• ${it.name} (SL: ${it.qty})${it.serials.length ? ` — <span class="font-mono text-indigo-600">${it.serials.join(', ')}</span>` : ''}</div>
+                    `).join('')}
+                  </div>
+                `).join('')}
+              </div>
             </div>
           </div>
         </div>
@@ -2631,7 +2709,7 @@ function jsonOut(obj) {
         if (!p) {
           selBadge.classList.add('hidden');
           costIn.value = '';
-          dynArea.innerHTML = `<div class="text-xs text-slate-400 text-center py-4 border border-dashed border-slate-200 rounded-xl">Gõ tên/mã sản phẩm hoặc bấm <b>Quét mã</b> ở trên để chọn hàng nhập kho.</div>`;
+          dynArea.innerHTML = `<div class="text-xs text-slate-400 text-center py-5 border border-dashed border-slate-200 rounded-xl">Gõ tên/mã sản phẩm hoặc bấm <b>Quét mã</b> ở trên để chọn hàng thêm vào phiếu nhập.</div>`;
           return;
         }
         selBadge.classList.remove('hidden');
@@ -2641,7 +2719,7 @@ function jsonOut(obj) {
           dynArea.innerHTML = `
             <div class="space-y-2.5 p-3.5 rounded-xl bg-indigo-50/40 border border-indigo-100">
               <div class="flex items-center justify-between gap-2">
-                <label class="text-xs font-semibold text-slate-700">Quét mã vạch Serial nhập kho</label>
+                <label class="text-xs font-semibold text-slate-700">Quét nhiều mã vạch Serial</label>
                 <span id="impSerialCountBadge" class="px-2.5 py-0.5 rounded-full bg-indigo-600 text-white text-xs font-bold">Đã quét: 0 mã</span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -2657,23 +2735,61 @@ function jsonOut(obj) {
                 <input id="impScanInput" type="text" placeholder="Hoặc bắn máy quét USB / gõ Serial + Enter..." class="flex-1 text-sm font-mono bg-white border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 <button type="button" id="impAddSerialBtn" class="px-3 py-2 rounded-xl bg-slate-800 text-white text-xs font-semibold hover:bg-slate-900">Thêm</button>
               </div>
+              <div id="impSerialWarnBox" class="hidden p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-800 space-y-1.5"></div>
               <div id="impSerialChips" class="flex flex-wrap gap-1.5 empty:hidden"></div>
-              <textarea id="impSerialsText" rows="3" placeholder="Danh sách Serial (mỗi dòng 1 mã — có thể dán từ Excel/Zalo)..." class="w-full text-xs font-mono bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+              <textarea id="impSerialsText" rows="3" placeholder="Danh sách Serial (mỗi dòng 1 mã — chỉ gồm chữ và số)..." class="w-full text-xs font-mono bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
             </div>
           `;
           lucide.createIcons({ nodes: [dynArea] });
           const ta = document.getElementById('impSerialsText');
           const chipsEl = document.getElementById('impSerialChips');
           const countBadge = document.getElementById('impSerialCountBadge');
+          const warnBox = document.getElementById('impSerialWarnBox');
+
+          const showSerialWarn = (msg, cleanedCandidate = '') => {
+            warnBox.innerHTML = `
+              <div class="font-bold text-rose-900">⚠️ ${msg}</div>
+              ${cleanedCandidate ? `
+                <div class="flex items-center gap-2 pt-0.5">
+                  <button type="button" id="impUseCleanSerialBtn" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700">Làm sạch & thêm: ${cleanedCandidate}</button>
+                  <button type="button" id="impDismissWarnBtn" class="px-2 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-100">Bỏ qua</button>
+                </div>
+              ` : ''}
+            `;
+            warnBox.classList.remove('hidden');
+            const cleanBtn = document.getElementById('impUseCleanSerialBtn');
+            if (cleanBtn) cleanBtn.onclick = () => { warnBox.classList.add('hidden'); appendSerial(cleanedCandidate); };
+            const disBtn = document.getElementById('impDismissWarnBtn');
+            if (disBtn) disBtn.onclick = () => warnBox.classList.add('hidden');
+          };
+
           const syncSerialChips = () => {
             const lines = ta.value.split(/\n|,/).map(x => x.trim()).filter(Boolean);
             countBadge.textContent = `Đã quét: ${lines.length} mã`;
-            chipsEl.innerHTML = lines.map((code, idx) => `
-              <span class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 text-xs font-mono font-semibold">
-                ${code}
-                <button type="button" data-rm-serial="${idx}" class="text-slate-400 hover:text-rose-600 ml-0.5 font-sans font-bold">×</button>
-              </span>
-            `).join('');
+            const badList = lines.filter(c => findSpecialCharInSerial(c));
+            if (badList.length > 0) {
+              warnBox.innerHTML = `
+                <div class="font-bold text-rose-900">⚠️ Phát hiện ${badList.length} Serial chứa ký tự đặc biệt (không phải chữ/số): <span class="font-mono">${badList.join(', ')}</span></div>
+                <button type="button" id="impCleanAllTaBtn" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700">Xóa ký tự đặc biệt ở tất cả mã</button>
+              `;
+              warnBox.classList.remove('hidden');
+              document.getElementById('impCleanAllTaBtn').onclick = () => {
+                ta.value = lines.map(c => c.replace(/[^A-Za-z0-9]/g, '')).filter(Boolean).join('\n');
+                warnBox.classList.add('hidden');
+                syncSerialChips();
+              };
+            } else {
+              warnBox.classList.add('hidden');
+            }
+            chipsEl.innerHTML = lines.map((code, idx) => {
+              const hasBad = Boolean(findSpecialCharInSerial(code));
+              return `
+                <span class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border ${hasBad ? 'border-rose-400 text-rose-700 bg-rose-50' : 'border-indigo-200 text-indigo-700'} text-xs font-mono font-semibold">
+                  ${code}
+                  <button type="button" data-rm-serial="${idx}" class="text-slate-400 hover:text-rose-600 ml-0.5 font-sans font-bold">×</button>
+                </span>
+              `;
+            }).join('');
             chipsEl.querySelectorAll('[data-rm-serial]').forEach(btn => {
               btn.onclick = () => {
                 const i = Number(btn.getAttribute('data-rm-serial'));
@@ -2685,15 +2801,25 @@ function jsonOut(obj) {
           };
           ta.addEventListener('input', syncSerialChips);
 
-          const existingCodes = new Set(p.serials.map(s => s.code));
           const appendSerial = (code) => {
-            const c = code.trim();
+            const c = String(code || '').trim();
             if (!c) return;
             if (isNonSerialCode(c)) { showToast('Mã đuôi -CHUNG là hàng không Serial!', 'warning'); return; }
+            const badChars = findSpecialCharInSerial(c);
+            if (badChars) {
+              playBeep(false);
+              const cleaned = c.replace(/[^A-Za-z0-9]/g, '');
+              showToast(`Cảnh báo: Serial "${c}" có ký tự đặc biệt (${badChars}) không phải chữ/số!`, 'error');
+              showSerialWarn(`Serial "${c}" thừa ký tự đặc biệt (${badChars}) không phải chữ hay số! Vui lòng kiểm tra lại.`, cleaned);
+              return;
+            }
             const dupOwner = findExistingSerialProduct(c);
             if (dupOwner) { playBeep(false); showToast(`Cấm trùng lặp: Serial ${c} đã tồn tại ở SP "${dupOwner.name}" (${dupOwner.sku})!`, 'error'); return; }
+            const dupDraft = findSerialInDraftImports(c);
+            if (dupDraft) { playBeep(false); showToast(`Cấm trùng lặp: Serial ${c} đã có trong đơn chờ (${dupDraft.name})!`, 'error'); return; }
             const lines = ta.value.split(/\n|,/).map(x => x.trim()).filter(Boolean);
-            if (lines.includes(c)) { playBeep(false); showToast(`Serial ${c} đã có trong danh sách nhập!`, 'warning'); return; }
+            if (lines.includes(c)) { playBeep(false); showToast(`Serial ${c} đã có trong danh sách đang nhập!`, 'warning'); return; }
+            warnBox.classList.add('hidden');
             lines.push(c);
             ta.value = lines.join('\n');
             syncSerialChips();
@@ -2748,7 +2874,7 @@ function jsonOut(obj) {
           dynArea.innerHTML = `
             <div>
               <label class="block text-xs font-medium text-slate-600 mb-1">Số lượng nhập (${p.unit}) — Hàng không Serial</label>
-              <input id="impQtyInput" type="number" min="1" value="10" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+              <input id="impQtyInput" type="number" min="1" value="1" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
             </div>
           `;
         }
@@ -2795,29 +2921,33 @@ function jsonOut(obj) {
       };
 
       updateDynamic();
+      lucide.createIcons({ nodes: [el] });
 
-      document.getElementById('submitImportBtn').addEventListener('click', () => {
-        const supName = supInput.value.trim();
-        if (!supName) { showToast('Vui lòng nhập tên Nhà cung cấp!', 'warning'); return; }
-        let sup = state.suppliers.find(s => s.name.toLowerCase() === supName.toLowerCase());
-        if (!sup) {
-          sup = { id: 'NCC-' + Date.now().toString().slice(-5), name: supName, phone: '', address: '', totalImported: 0, debt: 0 };
-          state.suppliers.unshift(sup);
-          pushCloudEvent('add_supplier', { supplier: sup });
-        }
+      // Thêm 1 sản phẩm vào đơn chờ
+      document.getElementById('addImpDraftBtn').addEventListener('click', () => {
         const p = state.products.find(x => x.id === impSelectedProdId);
+        if (!p) { showToast('Vui lòng chọn sản phẩm cần thêm vào đơn chờ!', 'warning'); return; }
         const unitCost = Math.max(0, Number(costIn.value) || 0);
-        if (!p) { showToast('Vui lòng chọn sản phẩm cần nhập kho!', 'warning'); return; }
-
         let qty = 0;
         let serialList = [];
-        const today = nowDateStr();
 
         if (p.hasSerial) {
           const raw = document.getElementById('impSerialsText').value;
           serialList = raw.split(/\n|,/).map(s => s.trim()).filter(s => s && !isNonSerialCode(s));
           if (serialList.length === 0) {
-            showToast('Vui lòng quét hoặc nhập ít nhất 1 mã Serial hợp lệ!', 'warning');
+            showToast('Vui lòng quét hoặc nhập ít nhất 1 mã Serial!', 'warning');
+            return;
+          }
+          const badSer = serialList.find(c => findSpecialCharInSerial(c));
+          if (badSer) {
+            playBeep(false);
+            showToast(`Serial "${badSer}" chứa ký tự đặc biệt (${findSpecialCharInSerial(badSer)})! Vui lòng làm sạch trước khi thêm.`, 'error');
+            return;
+          }
+          const uniqueSet = new Set(serialList);
+          if (uniqueSet.size !== serialList.length) {
+            playBeep(false);
+            showToast('Có mã Serial bị lặp lại trong danh sách vừa nhập!', 'warning');
             return;
           }
           const dupProd = serialList.map(c => ({ code: c, owner: findExistingSerialProduct(c) })).find(x => x.owner);
@@ -2826,19 +2956,137 @@ function jsonOut(obj) {
             showToast(`Cấm trùng lặp: Serial ${dupProd.code} đã tồn tại ở SP "${dupProd.owner.name}"!`, 'error');
             return;
           }
-          serialList.forEach(code => {
-            p.serials.push({ code, status: 'in_stock', importDate: today, orderId: null, soldDate: null, customerId: null });
-          });
+          const dupDraft = serialList.map(c => ({ code: c, item: findSerialInDraftImports(c) })).find(x => x.item);
+          if (dupDraft) {
+            playBeep(false);
+            showToast(`Cấm trùng lặp: Serial ${dupDraft.code} đã có trong đơn chờ!`, 'error');
+            return;
+          }
           qty = serialList.length;
         } else {
           qty = Math.max(1, Number(document.getElementById('impQtyInput').value) || 0);
-          p.stock = (Number(p.stock) || 0) + qty;
         }
 
-        p.costPrice = unitCost;
-        p.importHistory = p.importHistory || [];
-        p.importHistory.unshift({ date: today, qty, cost: unitCost, supplier: sup.name });
-        const totalCost = unitCost * qty;
+        const existingSame = impDraftItems.find(it => it.productId === p.id && it.unitCost === unitCost);
+        if (existingSame) {
+          if (p.hasSerial) {
+            existingSame.serials.push(...serialList);
+            existingSame.qty = existingSame.serials.length;
+          } else {
+            existingSame.qty += qty;
+          }
+        } else {
+          impDraftItems.push({
+            productId: p.id,
+            sku: p.sku,
+            name: p.name,
+            unit: p.unit,
+            hasSerial: p.hasSerial,
+            qty,
+            unitCost,
+            serials: serialList
+          });
+        }
+
+        impSelectedProdId = '';
+        playBeep(true);
+        showToast(`Đã thêm ${qty} ${p.unit} ${p.name} vào đơn chờ!`);
+        renderInventoryImport(el);
+      });
+
+      // Thao tác trên đơn chờ
+      const clearBtn = document.getElementById('clearImpDraftBtn');
+      if (clearBtn) clearBtn.onclick = () => { impDraftItems = []; renderInventoryImport(el); };
+
+      el.querySelectorAll('[data-rm-draft]').forEach(btn => {
+        btn.onclick = () => {
+          impDraftItems.splice(Number(btn.getAttribute('data-rm-draft')), 1);
+          renderInventoryImport(el);
+        };
+      });
+      el.querySelectorAll('[data-rm-draft-ser]').forEach(btn => {
+        btn.onclick = () => {
+          const [iIdx, sIdx] = btn.getAttribute('data-rm-draft-ser').split(':').map(Number);
+          const item = impDraftItems[iIdx];
+          if (!item) return;
+          item.serials.splice(sIdx, 1);
+          item.qty = item.serials.length;
+          if (item.qty === 0) impDraftItems.splice(iIdx, 1);
+          renderInventoryImport(el);
+        };
+      });
+      el.querySelectorAll('[data-draft-qty]').forEach(inp => {
+        inp.addEventListener('change', () => {
+          const idx = Number(inp.getAttribute('data-draft-qty'));
+          impDraftItems[idx].qty = Math.max(1, Number(inp.value) || 1);
+          renderInventoryImport(el);
+        });
+      });
+      el.querySelectorAll('[data-draft-cost]').forEach(inp => {
+        inp.addEventListener('change', () => {
+          const idx = Number(inp.getAttribute('data-draft-cost'));
+          impDraftItems[idx].unitCost = Math.max(0, Number(inp.value) || 0);
+          renderInventoryImport(el);
+        });
+      });
+
+      // Xác nhận nhập kho toàn bộ đơn chờ
+      document.getElementById('submitImportBtn').addEventListener('click', () => {
+        if (impDraftItems.length === 0) { showToast('Đơn chờ đang trống!', 'warning'); return; }
+        const supName = supInput.value.trim();
+        if (!supName) { showToast('Vui lòng nhập tên Nhà cung cấp!', 'warning'); supInput.focus(); return; }
+
+        // Kiểm tra lại toàn bộ Serial trước khi ghi sổ
+        for (const it of impDraftItems) {
+          if (it.hasSerial) {
+            for (const code of it.serials) {
+              const bad = findSpecialCharInSerial(code);
+              if (bad) { playBeep(false); showToast(`Serial "${code}" có ký tự đặc biệt (${bad})!`, 'error'); return; }
+              const dupOwner = findExistingSerialProduct(code);
+              if (dupOwner) { playBeep(false); showToast(`Serial ${code} đã tồn tại ở SP "${dupOwner.name}"!`, 'error'); return; }
+            }
+          }
+        }
+
+        let sup = state.suppliers.find(s => s.name.toLowerCase() === supName.toLowerCase());
+        if (!sup) {
+          sup = { id: 'NCC-' + Date.now().toString().slice(-5), name: supName, phone: '', address: '', totalImported: 0, debt: 0 };
+          state.suppliers.unshift(sup);
+          pushCloudEvent('add_supplier', { supplier: sup });
+        }
+
+        const today = nowDateStr();
+        let totalCost = 0;
+        let totalQty = 0;
+        const committedItems = [];
+
+        impDraftItems.forEach(it => {
+          const prod = state.products.find(x => x.id === it.productId);
+          if (!prod) return;
+          if (prod.hasSerial) {
+            it.serials.forEach(code => {
+              prod.serials.push({ code, status: 'in_stock', importDate: today, orderId: null, soldDate: null, customerId: null });
+            });
+          } else {
+            prod.stock = (Number(prod.stock) || 0) + Number(it.qty);
+          }
+          prod.costPrice = it.unitCost;
+          prod.importHistory = prod.importHistory || [];
+          prod.importHistory.unshift({ date: today, qty: it.qty, cost: it.unitCost, supplier: sup.name });
+
+          totalCost += Number(it.qty) * Number(it.unitCost);
+          totalQty += Number(it.qty);
+          committedItems.push({
+            productId: prod.id,
+            sku: prod.sku,
+            name: prod.name,
+            hasSerial: prod.hasSerial,
+            qty: it.qty,
+            unitCost: it.unitCost,
+            serials: [...it.serials]
+          });
+        });
+
         const paidRaw = document.getElementById('impPaidInput').value;
         const paid = paidRaw === '' ? totalCost : Math.min(totalCost, Math.max(0, Number(paidRaw) || 0));
         const debt = totalCost - paid;
@@ -2855,16 +3103,17 @@ function jsonOut(obj) {
           staffName: getRole().short,
           totalCost,
           paidAmount: paid,
-          items: [{ productId: p.id, name: p.name, hasSerial: p.hasSerial, qty, unitCost, serials: serialList }]
+          items: committedItems
         });
 
-        addLog('Nhập kho', `Phiếu ${impId}: Nhập ${qty} ${p.unit} ${p.name} (${fmtVND(totalCost)}) từ ${sup.name}`);
+        addLog('Nhập kho', `Phiếu ${impId}: Nhập ${committedItems.length} mặt hàng (Tổng SL: ${totalQty}, ${fmtVND(totalCost)}) từ ${sup.name}`);
         pushCloudEvent('import', { imp: state.imports[0] });
-        saveState();
-        renderAll();
+        impDraftItems = [];
         impSelectedProdId = '';
         impSupplierQuery = '';
-        showToast(`Đã nhập ${qty} ${p.unit} ${p.name} vào kho!`);
+        saveState();
+        renderAll();
+        showToast(`Đã nhập kho phiếu ${impId} (${committedItems.length} mặt hàng · ${totalQty} SP)!`);
       });
     }
 
@@ -2952,6 +3201,8 @@ function jsonOut(obj) {
             if (!code || isNonSerialCode(code)) return;
             const ta = document.getElementById('newProdSerialsTa');
             const lines = ta.value.split(/\n/).map(x => x.trim()).filter(Boolean);
+            const badChars = findSpecialCharInSerial(code);
+            if (badChars) { playBeep(false); showToast(`Cảnh báo: Serial "${code}" chứa ký tự đặc biệt (${badChars}) không phải chữ/số!`, 'error'); sc.value = ''; return; }
             const dupOwner = findExistingSerialProduct(code);
             if (dupOwner) { playBeep(false); showToast(`Serial ${code} đã tồn tại ở SP "${dupOwner.name}"!`, 'error'); sc.value = ''; return; }
             if (!lines.includes(code)) {
@@ -2987,6 +3238,12 @@ function jsonOut(obj) {
         if (hasSerial) {
           const ta = document.getElementById('newProdSerialsTa');
           const codes = [...new Set((ta ? ta.value : '').split(/\n|,/).map(x => x.trim()).filter(x => x && !isNonSerialCode(x)))];
+          const badSer = codes.find(c => findSpecialCharInSerial(c));
+          if (badSer) {
+            playBeep(false);
+            showToast(`Cảnh báo: Serial "${badSer}" chứa ký tự đặc biệt (${findSpecialCharInSerial(badSer)}) không phải chữ/số!`, 'error');
+            return;
+          }
           const dupSer = codes.map(c => ({ code: c, owner: findExistingSerialProduct(c) })).find(x => x.owner);
           if (dupSer) {
             playBeep(false);
