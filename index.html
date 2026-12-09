@@ -683,6 +683,33 @@ function jsonOut(obj) {
 }`;
 
     const fmtVND = (n) => new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0)) + '₫';
+    const fmtMoneyInputVal = (n) => {
+      if (n === '' || n === null || n === undefined) return '';
+      const digits = String(n).replace(/\D/g, '');
+      return digits ? Number(digits).toLocaleString('vi-VN') : '';
+    };
+    const parseMoneyVal = (val) => {
+      const digits = String(val || '').replace(/\D/g, '');
+      return digits ? Number(digits) : 0;
+    };
+    document.addEventListener('input', (e) => {
+      const el = e.target;
+      if (!el || !el.classList || !el.classList.contains('money-input')) return;
+      const rawBefore = el.value;
+      const caret = el.selectionStart || rawBefore.length;
+      const digitsBeforeCaret = rawBefore.slice(0, caret).replace(/\D/g, '').length;
+      const digits = rawBefore.replace(/\D/g, '');
+      const formatted = digits ? Number(digits).toLocaleString('vi-VN') : '';
+      if (el.value !== formatted) {
+        el.value = formatted;
+        let pos = 0, seen = 0;
+        while (pos < formatted.length && seen < digitsBeforeCaret) {
+          if (/\d/.test(formatted[pos])) seen++;
+          pos++;
+        }
+        try { el.setSelectionRange(pos, pos); } catch (_) {}
+      }
+    });
     const getRole = () => ROLES.find(r => r.id === state.currentRole) || ROLES[0];
     const isNonSerialCode = (code) => !code || String(code).trim().toUpperCase().endsWith('-CHUNG');
     function normalizeBackupData(data) {
@@ -1426,7 +1453,7 @@ function jsonOut(obj) {
       });
       const discount = Math.min(subtotal, Math.max(0, Number(posDiscount) || 0));
       const grandTotal = subtotal - discount;
-      const paidVal = posPaidInput === '' ? grandTotal : Math.max(0, Number(posPaidInput) || 0);
+      const paidVal = String(posPaidInput).trim() === '' ? grandTotal : Math.max(0, parseMoneyVal(posPaidInput));
       const debtVal = Math.max(0, grandTotal - paidVal);
 
       const selectedCust = state.customers.find(c => c.id === posCustomerId);
@@ -1575,7 +1602,7 @@ function jsonOut(obj) {
                             <div class="text-sm font-semibold text-slate-900 truncate">${p.name}</div>
                             <div class="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
                               <span>Đơn giá:</span>
-                              <input type="number" min="0" step="10000" data-pid="${p.id}" value="${uPrice}" class="pos-price-input w-24 px-1.5 py-0.5 text-xs font-bold bg-white border border-slate-200 rounded">
+                              <input type="text" inputmode="numeric" data-pid="${p.id}" value="${fmtMoneyInputVal(uPrice)}" class="money-input pos-price-input w-28 px-1.5 py-0.5 text-xs font-bold bg-white border border-slate-200 rounded text-right">
                               <span>× ${item.qty} = <b class="text-slate-800">${fmtVND(uPrice * item.qty)}</b></span>
                             </div>
                           </div>
@@ -1610,7 +1637,7 @@ function jsonOut(obj) {
               <div class="grid grid-cols-2 gap-2.5">
                 <div>
                   <label class="block text-xs text-slate-500 mb-1">Giảm giá (VNĐ)</label>
-                  <input id="posDiscountInput" type="number" min="0" step="10000" value="${posDiscount}" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  <input id="posDiscountInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(posDiscount)}" class="money-input w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 </div>
                 <div>
                   <label class="block text-xs text-slate-500 mb-1">Hình thức thanh toán</label>
@@ -1631,7 +1658,7 @@ function jsonOut(obj) {
 
               <div>
                 <label class="block text-xs text-slate-500 mb-1">Khách thanh toán (Để trống = Thu đủ ${fmtVND(grandTotal)})</label>
-                <input id="posPaidInput" type="number" min="0" placeholder="${grandTotal}" value="${posPaidInput}" class="w-full text-sm font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <input id="posPaidInput" type="text" inputmode="numeric" placeholder="${fmtMoneyInputVal(grandTotal)}" value="${fmtMoneyInputVal(posPaidInput)}" class="money-input w-full text-sm font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
               </div>
 
               <div class="bg-slate-50 rounded-xl p-3 space-y-1.5 text-xs">
@@ -1810,7 +1837,7 @@ function jsonOut(obj) {
         inp.addEventListener('change', () => {
           const item = posCart.find(c => c.productId === inp.dataset.pid);
           if (item) {
-            item.customPrice = Math.max(0, Number(inp.value) || 0);
+            item.customPrice = Math.max(0, parseMoneyVal(inp.value));
             renderPOS(container);
             lucide.createIcons();
           }
@@ -1851,9 +1878,9 @@ function jsonOut(obj) {
 
       document.getElementById('pickCustModalBtn').addEventListener('click', openCustomerPickerModal);
 
-      document.getElementById('posDiscountInput').addEventListener('change', (e) => { posDiscount = Number(e.target.value) || 0; renderPOS(container); lucide.createIcons(); });
+      document.getElementById('posDiscountInput').addEventListener('change', (e) => { posDiscount = parseMoneyVal(e.target.value); renderPOS(container); lucide.createIcons(); });
       document.getElementById('posPayMethodSelect').addEventListener('change', (e) => { posPaymentMethod = e.target.value; });
-      document.getElementById('posPaidInput').addEventListener('change', (e) => { posPaidInput = e.target.value; renderPOS(container); lucide.createIcons(); });
+      document.getElementById('posPaidInput').addEventListener('change', (e) => { posPaidInput = e.target.value.replace(/\D/g, '') === '' ? '' : String(parseMoneyVal(e.target.value)); renderPOS(container); lucide.createIcons(); });
       const posDateEl = document.getElementById('posOrderDateInput');
       if (posDateEl) posDateEl.addEventListener('change', (e) => { posOrderDate = e.target.value; });
 
@@ -2363,11 +2390,11 @@ function jsonOut(obj) {
                 <div class="text-xs text-slate-500">Mã SP: <b class="font-mono text-slate-800">${p.sku}</b></div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Giá nhập (VNĐ)</label>
-                  <input id="editCostPriceInput" type="number" min="0" step="10000" value="${p.costPrice || 0}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  <input id="editCostPriceInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(p.costPrice || 0)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Giá bán (VNĐ)</label>
-                  <input id="editSellPriceInput" type="number" min="0" step="10000" value="${p.sellPrice || 0}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  <input id="editSellPriceInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(p.sellPrice || 0)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 </div>
               </div>
             `,
@@ -2378,8 +2405,8 @@ function jsonOut(obj) {
           });
           document.getElementById('cancelEditPriceBtn').onclick = closeModal;
           document.getElementById('saveEditPriceBtn').onclick = () => {
-            const newCost = Math.max(0, Number(document.getElementById('editCostPriceInput').value) || 0);
-            const newSell = Math.max(0, Number(document.getElementById('editSellPriceInput').value) || 0);
+            const newCost = Math.max(0, parseMoneyVal(document.getElementById('editCostPriceInput').value));
+            const newSell = Math.max(0, parseMoneyVal(document.getElementById('editSellPriceInput').value));
             p.costPrice = newCost;
             p.sellPrice = newSell;
             addLog('Cập nhật giá', `${p.name} (${p.sku}): Giá nhập ${fmtVND(newCost)} · Giá bán ${fmtVND(newSell)}`);
@@ -2611,7 +2638,7 @@ function jsonOut(obj) {
 
             <div>
               <label class="block text-xs font-medium text-slate-600 mb-1">Đơn giá nhập gần nhất cho SP này (VNĐ)</label>
-              <input id="impCostInput" type="number" min="0" placeholder="Nhập đơn giá..." class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+              <input id="impCostInput" type="text" inputmode="numeric" placeholder="Nhập đơn giá (VD: 1.250.000)..." class="money-input w-full text-sm font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
             </div>
 
             <button type="button" id="addImpDraftBtn" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-semibold text-sm hover:bg-emerald-700 inline-flex items-center justify-center gap-1.5 shadow-xs">
@@ -2658,7 +2685,7 @@ function jsonOut(obj) {
                         </div>
                         <div>
                           <span class="text-[11px] text-slate-500 block">Đơn giá nhập</span>
-                          <input type="number" min="0" value="${it.unitCost}" data-draft-cost="${idx}" class="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold">
+                          <input type="text" inputmode="numeric" value="${fmtMoneyInputVal(it.unitCost)}" data-draft-cost="${idx}" class="money-input w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold">
                         </div>
                         <div class="text-right">
                           <span class="text-[11px] text-slate-500 block">Thành tiền</span>
@@ -2682,7 +2709,7 @@ function jsonOut(obj) {
                 </div>
                 <div>
                   <label class="block text-xs font-medium text-slate-600 mb-1">Thanh toán ngay cho NCC (VNĐ)</label>
-                  <input id="impPaidInput" type="number" min="0" placeholder="Để trống = Trả đủ ${draftTotalCost ? fmtVND(draftTotalCost) : ''}" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                  <input id="impPaidInput" type="text" inputmode="numeric" placeholder="Để trống = Trả đủ ${draftTotalCost ? fmtVND(draftTotalCost) : ''}" class="money-input w-full text-sm font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
                 </div>
                 <button type="button" id="submitImportBtn" ${impDraftItems.length === 0 ? 'disabled' : ''} class="w-full py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed">
                   Xác nhận nhập kho (${impDraftItems.length} mặt hàng · ${draftTotalQty} SP)
@@ -2734,7 +2761,7 @@ function jsonOut(obj) {
         }
         selBadge.classList.remove('hidden');
         selLabel.textContent = `${p.sku} — ${p.name} (${p.hasSerial ? 'Có Serial' : 'Không Serial'})`;
-        costIn.value = p.costPrice || '';
+        costIn.value = p.costPrice ? fmtMoneyInputVal(p.costPrice) : '';
         if (p.hasSerial) {
           dynArea.innerHTML = `
             <div class="space-y-2.5 p-3.5 rounded-xl bg-indigo-50/40 border border-indigo-100">
@@ -2999,7 +3026,7 @@ function jsonOut(obj) {
       document.getElementById('addImpDraftBtn').addEventListener('click', () => {
         const p = state.products.find(x => x.id === impSelectedProdId);
         if (!p) { showToast('Vui lòng chọn sản phẩm cần thêm vào đơn chờ!', 'warning'); return; }
-        const unitCost = Math.max(0, Number(costIn.value) || 0);
+        const unitCost = Math.max(0, parseMoneyVal(costIn.value));
         let qty = 0;
         let serialList = [];
 
@@ -3097,7 +3124,7 @@ function jsonOut(obj) {
       el.querySelectorAll('[data-draft-cost]').forEach(inp => {
         inp.addEventListener('change', () => {
           const idx = Number(inp.getAttribute('data-draft-cost'));
-          impDraftItems[idx].unitCost = Math.max(0, Number(inp.value) || 0);
+          impDraftItems[idx].unitCost = Math.max(0, parseMoneyVal(inp.value));
           renderInventoryImport(el);
         });
       });
@@ -3159,8 +3186,8 @@ function jsonOut(obj) {
           });
         });
 
-        const paidRaw = document.getElementById('impPaidInput').value;
-        const paid = paidRaw === '' ? totalCost : Math.min(totalCost, Math.max(0, Number(paidRaw) || 0));
+        const paidRaw = document.getElementById('impPaidInput').value.trim();
+        const paid = paidRaw === '' ? totalCost : Math.min(totalCost, Math.max(0, parseMoneyVal(paidRaw)));
         const debt = totalCost - paid;
 
         sup.totalImported += totalCost;
@@ -3429,11 +3456,11 @@ function jsonOut(obj) {
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs font-medium text-slate-600 mb-1">Giá nhập (VNĐ)</label>
-                <input id="newProdCost" type="number" min="0" value="4500000" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <input id="newProdCost" type="text" inputmode="numeric" value="4.500.000" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold">
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-600 mb-1">Giá bán (VNĐ)</label>
-                <input id="newProdSell" type="number" min="0" value="5890000" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <input id="newProdSell" type="text" inputmode="numeric" value="5.890.000" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold">
               </div>
             </div>
             <div class="grid grid-cols-2 gap-3">
@@ -3507,8 +3534,8 @@ function jsonOut(obj) {
         const name = document.getElementById('newProdName').value.trim();
         const sku = document.getElementById('newProdSku').value.trim() || ('SKU-' + Date.now().toString().slice(-4));
         const hasSerial = typeSel.value === 'true';
-        const costPrice = Number(document.getElementById('newProdCost').value) || 0;
-        const sellPrice = Number(document.getElementById('newProdSell').value) || 0;
+        const costPrice = parseMoneyVal(document.getElementById('newProdCost').value);
+        const sellPrice = parseMoneyVal(document.getElementById('newProdSell').value);
         const warrantyMonths = Number(document.getElementById('newProdBh').value) || 12;
         const minStock = Number(document.getElementById('newProdMin').value) || 2;
         if (!name) { showToast('Vui lòng nhập tên sản phẩm!', 'warning'); return; }
@@ -3675,7 +3702,7 @@ function jsonOut(obj) {
                 <p class="text-slate-600">Số tiền còn nợ: <b class="text-rose-600">${fmtVND(debt)}</b></p>
                 <div>
                   <label class="block text-xs font-medium text-slate-500 mb-1">Số tiền thu đợt này (VNĐ)</label>
-                  <input id="collectAmtInput" type="number" max="${debt}" min="1000" value="${debt}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold">
+                  <input id="collectAmtInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(debt)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold">
                 </div>
               </div>
             `,
@@ -3686,7 +3713,7 @@ function jsonOut(obj) {
           });
           document.getElementById('cancelDebtBtn').onclick = closeModal;
           document.getElementById('confirmDebtBtn').onclick = () => {
-            const amt = Math.min(debt, Math.max(0, Number(document.getElementById('collectAmtInput').value) || 0));
+            const amt = Math.min(debt, Math.max(0, parseMoneyVal(document.getElementById('collectAmtInput').value)));
             if (amt <= 0) return;
             o.paidAmount += amt;
             addLog('Thu nợ', `Thu ${fmtVND(amt)} cho đơn ${o.id} (${o.customerName})`);
@@ -3924,7 +3951,7 @@ function jsonOut(obj) {
             bodyHtml: `
               <div class="space-y-3 text-sm">
                 <p>Công nợ hiện tại: <b class="text-rose-600">${fmtVND(sup.debt)}</b></p>
-                <input id="paySupAmt" type="number" min="1000" max="${sup.debt}" value="${sup.debt}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold">
+                <input id="paySupAmt" type="text" inputmode="numeric" value="${fmtMoneyInputVal(sup.debt)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold">
               </div>
             `,
             footerHtml: `
@@ -3934,7 +3961,7 @@ function jsonOut(obj) {
           });
           document.getElementById('cancelSupBtn').onclick = closeModal;
           document.getElementById('confirmSupBtn').onclick = () => {
-            const amt = Math.min(sup.debt, Math.max(0, Number(document.getElementById('paySupAmt').value) || 0));
+            const amt = Math.min(sup.debt, Math.max(0, parseMoneyVal(document.getElementById('paySupAmt').value)));
             if (amt <= 0) return;
             sup.debt -= amt;
             addLog('Trả nợ NCC', `Thanh toán ${fmtVND(amt)} cho ${sup.name}`);
@@ -4209,7 +4236,7 @@ function jsonOut(obj) {
                   </div>
                   <div>
                     <label class="block font-semibold text-slate-600 mb-1">Số VNĐ = 1 điểm</label>
-                    <input id="loyVndPerPt" type="number" min="1000" step="1000" value="${cfg.vndPerPoint || 10000}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-bold">
+                    <input id="loyVndPerPt" type="text" inputmode="numeric" value="${fmtMoneyInputVal(cfg.vndPerPoint || 10000)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-bold">
                   </div>
                   <div>
                     <label class="block font-semibold text-slate-600 mb-1">Hệ số nhân điểm KM (×1, ×2...)</label>
@@ -4217,15 +4244,15 @@ function jsonOut(obj) {
                   </div>
                   <div>
                     <label class="block font-semibold text-slate-600 mb-1">Mốc hạng Bạc (VNĐ)</label>
-                    <input id="loySilver" type="number" min="0" step="500000" value="${cfg.silverMin || 3000000}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm">
+                    <input id="loySilver" type="text" inputmode="numeric" value="${fmtMoneyInputVal(cfg.silverMin || 3000000)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold">
                   </div>
                   <div>
                     <label class="block font-semibold text-slate-600 mb-1">Mốc hạng Vàng (VNĐ)</label>
-                    <input id="loyGold" type="number" min="0" step="1000000" value="${cfg.goldMin || 12000000}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm">
+                    <input id="loyGold" type="text" inputmode="numeric" value="${fmtMoneyInputVal(cfg.goldMin || 12000000)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold">
                   </div>
                   <div>
                     <label class="block font-semibold text-slate-600 mb-1">Mốc hạng VIP (VNĐ)</label>
-                    <input id="loyVip" type="number" min="0" step="1000000" value="${cfg.vipMin || 25000000}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm">
+                    <input id="loyVip" type="text" inputmode="numeric" value="${fmtMoneyInputVal(cfg.vipMin || 25000000)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold">
                   </div>
                 </div>
                 <button id="saveLoyaltyCfgBtn" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Lưu công thức tích điểm & hạng</button>
@@ -4434,11 +4461,11 @@ function jsonOut(obj) {
           state.loyaltyConfig = {
             enabled: document.getElementById('loyEnabledCb').checked,
             promoName: document.getElementById('loyPromoName').value.trim() || 'Mặc định',
-            vndPerPoint: Math.max(1000, Number(document.getElementById('loyVndPerPt').value) || 10000),
+            vndPerPoint: Math.max(1000, parseMoneyVal(document.getElementById('loyVndPerPt').value) || 10000),
             bonusMultiplier: Math.max(1, Number(document.getElementById('loyMult').value) || 1),
-            silverMin: Math.max(0, Number(document.getElementById('loySilver').value) || 3000000),
-            goldMin: Math.max(0, Number(document.getElementById('loyGold').value) || 12000000),
-            vipMin: Math.max(0, Number(document.getElementById('loyVip').value) || 25000000)
+            silverMin: Math.max(0, parseMoneyVal(document.getElementById('loySilver').value) || 3000000),
+            goldMin: Math.max(0, parseMoneyVal(document.getElementById('loyGold').value) || 12000000),
+            vipMin: Math.max(0, parseMoneyVal(document.getElementById('loyVip').value) || 25000000)
           };
           state.customers.forEach(c => { c.tier = calcCustomerTier(c.totalSpent || 0); });
           addLog('Cấu hình tích điểm', `${state.loyaltyConfig.promoName}: ${fmtVND(state.loyaltyConfig.vndPerPoint)} = ${state.loyaltyConfig.bonusMultiplier} điểm`);
