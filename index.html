@@ -3787,7 +3787,7 @@ function jsonOut(obj) {
         for (const it of o.items) {
           const snStr = (it.serials || []).join(', ');
           if (q) {
-            const hay = `${snStr} ${o.id} ${o.customerName} ${phone} ${it.name} ${it.sku || ''}`;
+            const hay = `${snStr} ${o.id} ${o.customerName} ${phone} ${it.name} ${it.sku || ''} ${o.note || ''}`;
             if (!fuzzyMatch(hay, warrantyQuery)) continue;
           }
           const buyDate = new Date(o.date);
@@ -3807,7 +3807,8 @@ function jsonOut(obj) {
             buyDate: o.date,
             months: it.warrantyMonths || 12,
             expDate: expStr,
-            isValid
+            isValid,
+            note: o.note || ''
           });
           if (!q && results.length >= 200) break;
         }
@@ -3850,7 +3851,10 @@ function jsonOut(obj) {
                           <div class="font-mono font-bold text-indigo-700 text-xs">${r.serial}</div>
                           <div class="text-xs text-slate-400">${r.orderId}</div>
                         </td>
-                        <td class="px-4 py-3 font-medium text-slate-900">${r.product}</td>
+                        <td class="px-4 py-3">
+                          <div class="font-medium text-slate-900">${r.product}</div>
+                          ${r.note ? `<div class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 mt-1 inline-block">📝 Ghi chú: ${r.note}</div>` : ''}
+                        </td>
                         <td class="px-4 py-3">
                           <div class="text-slate-800">${r.customer}</div>
                           <div class="text-xs text-slate-400">${r.phone || '-'}</div>
