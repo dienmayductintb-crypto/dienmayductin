@@ -471,6 +471,9 @@
         if (!state.customers.some(x => x.id === p.customer.id)) {
           state.customers.unshift(p.customer);
         }
+      } else if (ev.type === 'update_customer' && p.customerId) {
+        const c = state.customers.find(x => x.id === p.customerId);
+        if (c && p.address !== undefined) c.address = p.address;
       } else if (ev.type === 'add_supplier' && p.supplier) {
         if (!state.suppliers.some(s => s.id === p.supplier.id || s.name.toLowerCase() === p.supplier.name.toLowerCase())) {
           state.suppliers.unshift(p.supplier);
@@ -1498,12 +1501,19 @@ function jsonOut(obj) {
               </div>
             </div>
             ${selectedCust ? `
-              <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
-                <div class="text-emerald-900">
-                  <span class="font-bold">✓ Khách cũ: ${selectedCust.name}</span>
-                  <span class="text-emerald-700"> · ${selectedCust.phone || '-'} · ${selectedCust.address || 'Chưa có địa chỉ'}</span>
+              <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="text-emerald-900">
+                    <span class="font-bold">✓ Khách cũ: ${selectedCust.name}</span>
+                    <span class="text-emerald-700"> · ${selectedCust.phone || '-'}</span>
+                  </div>
+                  <span class="px-2 py-0.5 rounded-full bg-white text-emerald-700 font-bold border border-emerald-200">Hạng ${selectedCust.tier}</span>
                 </div>
-                <span class="px-2 py-0.5 rounded-full bg-white text-emerald-700 font-bold border border-emerald-200">Hạng ${selectedCust.tier}</span>
+                <div class="flex flex-col sm:flex-row gap-2 sm:items-center">
+                  <label class="text-[11px] font-semibold text-emerald-800 shrink-0">Địa chỉ giao hàng:</label>
+                  <input id="posEditCustAddrInput" type="text" value="${selectedCust.address || ''}" placeholder="Nhập hoặc sửa địa chỉ mới nếu khách chuyển chỗ ở..." class="flex-1 text-xs bg-white border border-emerald-300 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                  <button id="saveCustAddrBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 shrink-0">Lưu địa chỉ</button>
+                </div>
               </div>
             ` : showNewCustFields ? `
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
@@ -1798,6 +1808,24 @@ function jsonOut(obj) {
       if (newNameEl) newNameEl.addEventListener('input', (e) => { posNewName = e.target.value; });
       const newAddrEl = document.getElementById('posNewCustAddrInput');
       if (newAddrEl) newAddrEl.addEventListener('input', (e) => { posNewAddr = e.target.value; });
+      const editAddrEl = document.getElementById('posEditCustAddrInput');
+      if (editAddrEl) {
+        editAddrEl.addEventListener('input', (e) => {
+          const sc = state.customers.find(c => c.id === posCustomerId);
+          if (sc) sc.address = e.target.value;
+        });
+      }
+      const saveAddrBtn = document.getElementById('saveCustAddrBtn');
+      if (saveAddrBtn) {
+        saveAddrBtn.addEventListener('click', () => {
+          const sc = state.customers.find(c => c.id === posCustomerId);
+          if (!sc || !editAddrEl) return;
+          sc.address = editAddrEl.value.trim();
+          saveState();
+          pushCloudEvent('update_customer', { customerId: sc.id, address: sc.address });
+          showToast(`Đã cập nhật địa chỉ mới cho ${sc.name}!`);
+        });
+      }
 
       container.querySelectorAll('.pos-add-btn, .pos-edit-serial-btn').forEach(b => {
         b.addEventListener('click', () => {
@@ -2045,6 +2073,14 @@ function jsonOut(obj) {
       const orderId = 'HD-' + today.replace(/-/g, '') + '-' + String(state.orders.length + 1).padStart(4, '0');
       const time = nowTimeStr();
       const cust = state.customers.find(c => c.id === posCustomerId);
+      const editedAddrEl = document.getElementById('posEditCustAddrInput');
+      if (cust && editedAddrEl) {
+        const trimmedAddr = editedAddrEl.value.trim();
+        if (trimmedAddr !== (cust.address || '')) {
+          cust.address = trimmedAddr;
+          pushCloudEvent('update_customer', { customerId: cust.id, address: cust.address });
+        }
+      }
 
       const orderItems = [];
       posCart.forEach(c => {
