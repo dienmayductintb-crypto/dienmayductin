@@ -249,6 +249,7 @@
     let impSelectedProdId = '';
     let impSupplierQuery = '';
     let impDraftItems = [];
+    let impHistorySearch = '';
 
     function resetSearchInputs() {
       posSearch = '';
@@ -478,6 +479,31 @@
         state.loyaltyConfig = p.loyaltyConfig;
       } else if (ev.type === 'pins' && p.pinCodes) {
         state.pinCodes = p.pinCodes;
+      } else if (ev.type === 'supplier_return' && p.returnRec) {
+        const ret = p.returnRec;
+        const imp = state.imports.find(i => i.id === p.impId);
+        if (imp) {
+          imp.returns = imp.returns || [];
+          if (!imp.returns.some(r => r.id === ret.id)) {
+            imp.returns.unshift(ret);
+            (ret.items || []).forEach(rit => {
+              const prod = state.products.find(x => x.id === rit.productId || x.sku === rit.sku);
+              if (prod) {
+                if (prod.hasSerial && Array.isArray(rit.serials)) {
+                  const rSet = new Set(rit.serials.map(s => String(s).trim().toLowerCase()));
+                  prod.serials = (prod.serials || []).filter(s => !rSet.has(String(s.code || '').trim().toLowerCase()));
+                } else {
+                  prod.stock = Math.max(0, (Number(prod.stock) || 0) - (Number(rit.qty) || 0));
+                }
+              }
+            });
+            const sup = state.suppliers.find(s => s.id === p.supplierId || s.name.toLowerCase() === String(p.supplierName || '').toLowerCase());
+            if (sup) {
+              sup.totalImported = Math.max(0, (Number(sup.totalImported) || 0) - (Number(ret.totalRefund) || 0));
+              sup.debt = Math.max(0, (Number(sup.debt) || 0) - (Number(ret.debtReduced) || 0));
+            }
+          }
+        }
       }
 
       state.cloudSync.appliedTxIds.push(ev.txId);
@@ -2665,21 +2691,12 @@ function jsonOut(obj) {
             </div>
 
             <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3">
-              <h3 class="font-bold text-slate-900">Phiếu nhập mới tạo trong phiên</h3>
-              <div class="space-y-2.5 max-h-64 overflow-y-auto">
-                ${state.imports.length === 0 ? '<div class="text-xs text-slate-400">Chưa có phiếu nhập mới nào được tạo.</div>' : state.imports.map(imp => `
-                  <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1">
-                    <div class="flex justify-between font-bold text-slate-900">
-                      <span>${imp.id} · ${imp.date}</span>
-                      <span class="text-indigo-700">${fmtVND(imp.totalCost)}</span>
-                    </div>
-                    <div class="text-slate-500">NCC: ${imp.supplierName}</div>
-                    ${imp.items.map(it => `
-                      <div class="text-slate-700">• ${it.name} (SL: ${it.qty})${it.serials.length ? ` — <span class="font-mono text-indigo-600">${it.serials.join(', ')}</span>` : ''}</div>
-                    `).join('')}
-                  </div>
-                `).join('')}
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h3 class="font-bold text-slate-900">Phiếu nhập đã tạo & Hoàn trả NCC</h3>
+                <span class="text-xs text-slate-500">${state.imports.length} phiếu</span>
               </div>
+              <input id="impHistSearchInput" type="text" value="${impHistorySearch}" placeholder="Tìm mã phiếu (PN...), NCC, tên SP hoặc Serial để hoàn trả..." class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              <div id="impHistList" class="space-y-2.5 max-h-80 overflow-y-auto"></div>
             </div>
           </div>
         </div>
@@ -2926,6 +2943,58 @@ function jsonOut(obj) {
       updateDynamic();
       lucide.createIcons({ nodes: [el] });
 
+      const renderImpHistoryList = () => {
+        const listEl = document.getElementById('impHistList');
+        if (!listEl) return;
+        const q = impHistorySearch.trim();
+        const filtered = state.imports.filter(imp => {
+          if (!q) return true;
+          const hay = [imp.id, imp.date, imp.supplierName, ...(imp.items || []).map(it => `${it.sku || ''} ${it.name} ${(it.serials || []).join(' ')}`)].join(' ');
+          return fuzzyMatch(hay, q);
+        }).slice(0, 30);
+
+        if (filtered.length === 0) {
+          listEl.innerHTML = '<div class="text-xs text-slate-400 text-center py-4">Không có phiếu nhập nào khớp tìm kiếm.</div>';
+          return;
+        }
+        listEl.innerHTML = filtered.map(imp => {
+          const rets = imp.returns || [];
+          const retTotal = rets.reduce((s, r) => s + (Number(r.totalRefund) || 0), 0);
+          return `
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1.5">
+              <div class="flex justify-between items-center gap-2 font-bold text-slate-900">
+                <span>${imp.id} · ${imp.date}</span>
+                <span class="text-indigo-700">${fmtVND(imp.totalCost)}</span>
+              </div>
+              <div class="flex justify-between items-center gap-2">
+                <span class="text-slate-500">NCC: <b class="text-slate-700">${imp.supplierName}</b></span>
+                <button type="button" data-ret-imp="${imp.id}" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 font-semibold hover:bg-amber-100 shrink-0">Hoàn trả NCC</button>
+              </div>
+              ${(imp.items || []).map(it => `
+                <div class="text-slate-700">• ${it.name} (SL: ${it.qty})${it.serials && it.serials.length ? ` — <span class="font-mono text-indigo-600">${it.serials.join(', ')}</span>` : ''}</div>
+              `).join('')}
+              ${rets.length ? `
+                <div class="mt-1 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-0.5">
+                  <div class="font-bold">Đã hoàn trả NCC: ${fmtVND(retTotal)} (${rets.length} lần)</div>
+                  ${rets.map(r => `<div>• ${r.id} (${r.date}): ${r.reason || 'Hoàn trả'} — ${r.items.map(ri => `${ri.name} (SL: ${ri.qty}${ri.serials?.length ? ': ' + ri.serials.join(', ') : ''})`).join('; ')}</div>`).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+        listEl.querySelectorAll('[data-ret-imp]').forEach(b => {
+          b.onclick = () => openSupplierReturnModal(b.getAttribute('data-ret-imp'));
+        });
+      };
+      renderImpHistoryList();
+      const histSearchInp = document.getElementById('impHistSearchInput');
+      if (histSearchInp) {
+        histSearchInp.addEventListener('input', (e) => {
+          impHistorySearch = e.target.value;
+          renderImpHistoryList();
+        });
+      }
+
       // Thêm 1 sản phẩm vào đơn chờ
       document.getElementById('addImpDraftBtn').addEventListener('click', () => {
         const p = state.products.find(x => x.id === impSelectedProdId);
@@ -3118,6 +3187,218 @@ function jsonOut(obj) {
         renderAll();
         showToast(`Đã nhập kho phiếu ${impId} (${committedItems.length} mặt hàng · ${totalQty} SP)!`);
       });
+    }
+
+    function openSupplierReturnModal(impId) {
+      const imp = state.imports.find(i => i.id === impId);
+      if (!imp) return;
+      const rets = imp.returns || [];
+
+      const getReturnedQtyForItem = (item) => {
+        let q = 0;
+        rets.forEach(r => (r.items || []).forEach(ri => {
+          if (ri.productId === item.productId || (ri.sku && ri.sku === item.sku)) q += Number(ri.qty) || 0;
+        }));
+        return q;
+      };
+      const isSerialAlreadyReturned = (code) => {
+        const c = String(code || '').trim().toLowerCase();
+        return rets.some(r => (r.items || []).some(ri => (ri.serials || []).some(s => String(s).trim().toLowerCase() === c)));
+      };
+
+      const itemBlocksHtml = (imp.items || []).map((it, idx) => {
+        const prod = state.products.find(x => x.id === it.productId || x.sku === it.sku);
+        const unitCost = Number(it.unitCost) || 0;
+        if (it.hasSerial) {
+          const serialRows = (it.serials || []).map(code => {
+            const returnedBefore = isSerialAlreadyReturned(code);
+            const sObj = prod ? (prod.serials || []).find(s => s.code.toLowerCase() === code.toLowerCase()) : null;
+            const inStock = sObj && sObj.status === 'in_stock';
+            const statusLabel = returnedBefore
+              ? '<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-semibold">Đã trả NCC</span>'
+              : (sObj && sObj.status === 'sold')
+                ? `<span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold">Đã bán (${sObj.orderId || ''})</span>`
+                : (!sObj ? '<span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold">Không còn trong kho</span>' : '');
+            return `
+              <label class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border ${inStock && !returnedBefore ? 'bg-white border-slate-200 hover:bg-amber-50 cursor-pointer' : 'bg-slate-100 border-slate-200 opacity-65 cursor-not-allowed'}">
+                <span class="inline-flex items-center gap-2 font-mono text-xs font-semibold text-slate-800">
+                  <input type="checkbox" class="ret-serial-cb rounded text-amber-600" data-item-idx="${idx}" data-code="${code}" data-cost="${unitCost}" ${inStock && !returnedBefore ? '' : 'disabled'}>
+                  ${code}
+                </span>
+                ${statusLabel || `<span class="text-[11px] text-emerald-700 font-semibold">Tồn kho · ${fmtVND(unitCost)}</span>`}
+              </label>
+            `;
+          }).join('');
+          return `
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <div class="font-bold text-slate-900 text-xs">${it.name}</div>
+                  <div class="text-[11px] text-slate-500">Đơn giá nhập: ${fmtVND(unitCost)} · Chọn Serial cần hoàn trả</div>
+                </div>
+                <button type="button" data-ret-sel-all="${idx}" class="px-2 py-1 rounded-lg bg-amber-100 text-amber-800 text-[11px] font-semibold hover:bg-amber-200">Chọn hết SP này</button>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${serialRows}</div>
+            </div>
+          `;
+        } else {
+          const prevRet = getReturnedQtyForItem(it);
+          const curStock = prod ? (Number(prod.stock) || 0) : 0;
+          const maxRet = Math.max(0, Math.min((Number(it.qty) || 0) - prevRet, curStock));
+          return `
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <div class="font-bold text-slate-900 text-xs">${it.name} (Không Serial)</div>
+                  <div class="text-[11px] text-slate-500">Đã nhập: ${it.qty} · Đã trả: ${prevRet} · Tồn hiện tại: ${curStock} · Giá: ${fmtVND(unitCost)}</div>
+                </div>
+                <button type="button" data-ret-max-qty="${idx}" data-max="${maxRet}" class="px-2 py-1 rounded-lg bg-amber-100 text-amber-800 text-[11px] font-semibold hover:bg-amber-200">Trả hết (${maxRet})</button>
+              </div>
+              <div class="flex items-center gap-2">
+                <label class="text-xs text-slate-600">SL hoàn trả:</label>
+                <input type="number" min="0" max="${maxRet}" value="0" data-ret-qty="${idx}" data-cost="${unitCost}" class="w-28 bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-bold text-slate-900">
+                <span class="text-[11px] text-slate-400">(Tối đa: ${maxRet})</span>
+              </div>
+            </div>
+          `;
+        }
+      }).join('');
+
+      const sup = state.suppliers.find(s => s.id === imp.supplierId || s.name.toLowerCase() === imp.supplierName.toLowerCase());
+      const curDebt = sup ? (Number(sup.debt) || 0) : 0;
+
+      openModal({
+        title: `Hoàn trả nhà cung cấp — ${imp.id}`,
+        maxWidth: 'max-w-2xl',
+        closeOnBackdrop: false,
+        hideCloseBtn: true,
+        bodyHtml: `
+          <div class="space-y-3 text-sm">
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div class="font-bold text-amber-950">NCC: ${imp.supplierName} · Ngày nhập: ${imp.date}</div>
+                <div class="text-amber-800">Nợ NCC hiện tại: <b>${fmtVND(curDebt)}</b> · Serial trả sẽ tự động xóa khỏi kho & đồng bộ Sheet</div>
+              </div>
+              <button type="button" id="retAllReceiptBtn" class="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700">Trả toàn bộ phiếu</button>
+            </div>
+            <div class="space-y-2.5 max-h-72 overflow-y-auto pr-1">${itemBlocksHtml}</div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Lý do hoàn trả</label>
+              <input id="retReasonInput" type="text" placeholder="VD: Nhập nhầm số lượng / Lỗi Serial cần đổi trả NCC..." class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+            </div>
+            <div id="retSummaryBox" class="p-3 rounded-xl bg-slate-100 border border-slate-200 text-xs flex flex-wrap justify-between gap-2">
+              <span>Tổng tiền hoàn trả: <b id="retTotalVal" class="text-rose-700 text-sm">0₫</b></span>
+              <span id="retDebtHint" class="text-slate-600">Chưa chọn sản phẩm hoàn trả</span>
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" id="cancelRetBtn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-200/70">Hủy</button>
+          <button type="button" id="confirmRetBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700">Xác nhận hoàn trả NCC</button>
+        `
+      });
+
+      const modalBody = document.getElementById('modalBody');
+      const recalcReturn = () => {
+        let total = 0;
+        modalBody.querySelectorAll('.ret-serial-cb:checked').forEach(cb => { total += Number(cb.dataset.cost) || 0; });
+        modalBody.querySelectorAll('[data-ret-qty]').forEach(inp => {
+          const max = Number(inp.max) || 0;
+          let v = Math.max(0, Math.min(max, Number(inp.value) || 0));
+          inp.value = v;
+          total += v * (Number(inp.dataset.cost) || 0);
+        });
+        document.getElementById('retTotalVal').textContent = fmtVND(total);
+        const debtRed = Math.min(curDebt, total);
+        const cashBack = Math.max(0, total - debtRed);
+        document.getElementById('retDebtHint').textContent = total > 0
+          ? `Trừ nợ NCC: ${fmtVND(debtRed)} · NCC hoàn tiền mặt: ${fmtVND(cashBack)}`
+          : 'Chưa chọn sản phẩm hoàn trả';
+      };
+
+      modalBody.querySelectorAll('.ret-serial-cb').forEach(cb => cb.addEventListener('change', recalcReturn));
+      modalBody.querySelectorAll('[data-ret-qty]').forEach(inp => inp.addEventListener('input', recalcReturn));
+      modalBody.querySelectorAll('[data-ret-sel-all]').forEach(b => {
+        b.onclick = () => {
+          const iIdx = b.getAttribute('data-ret-sel-all');
+          modalBody.querySelectorAll(`.ret-serial-cb[data-item-idx="${iIdx}"]:not(:disabled)`).forEach(cb => { cb.checked = true; });
+          recalcReturn();
+        };
+      });
+      modalBody.querySelectorAll('[data-ret-max-qty]').forEach(b => {
+        b.onclick = () => {
+          const iIdx = b.getAttribute('data-ret-max-qty');
+          const inp = modalBody.querySelector(`[data-ret-qty="${iIdx}"]`);
+          if (inp) { inp.value = b.getAttribute('data-max'); recalcReturn(); }
+        };
+      });
+      document.getElementById('retAllReceiptBtn').onclick = () => {
+        modalBody.querySelectorAll('.ret-serial-cb:not(:disabled)').forEach(cb => { cb.checked = true; });
+        modalBody.querySelectorAll('[data-ret-qty]').forEach(inp => { inp.value = inp.max; });
+        recalcReturn();
+      };
+
+      document.getElementById('cancelRetBtn').onclick = closeModal;
+      document.getElementById('confirmRetBtn').onclick = () => {
+        const retItems = [];
+        let totalRefund = 0;
+
+        (imp.items || []).forEach((it, idx) => {
+          const prod = state.products.find(x => x.id === it.productId || x.sku === it.sku);
+          const unitCost = Number(it.unitCost) || 0;
+          if (it.hasSerial) {
+            const chosen = Array.from(modalBody.querySelectorAll(`.ret-serial-cb[data-item-idx="${idx}"]:checked`)).map(cb => cb.dataset.code);
+            if (chosen.length > 0) {
+              if (prod) {
+                const cSet = new Set(chosen.map(s => s.toLowerCase()));
+                prod.serials = (prod.serials || []).filter(s => !cSet.has(s.code.toLowerCase()));
+              }
+              retItems.push({ productId: it.productId, sku: it.sku || prod?.sku || '', name: it.name, hasSerial: true, qty: chosen.length, unitCost, serials: chosen });
+              totalRefund += chosen.length * unitCost;
+            }
+          } else {
+            const inp = modalBody.querySelector(`[data-ret-qty="${idx}"]`);
+            const qty = inp ? Math.max(0, Math.min(Number(inp.max) || 0, Number(inp.value) || 0)) : 0;
+            if (qty > 0) {
+              if (prod) prod.stock = Math.max(0, (Number(prod.stock) || 0) - qty);
+              retItems.push({ productId: it.productId, sku: it.sku || prod?.sku || '', name: it.name, hasSerial: false, qty, unitCost, serials: [] });
+              totalRefund += qty * unitCost;
+            }
+          }
+        });
+
+        if (retItems.length === 0) {
+          showToast('Vui lòng chọn ít nhất 1 sản phẩm hoặc Serial cần hoàn trả!', 'warning');
+          return;
+        }
+
+        const reason = document.getElementById('retReasonInput').value.trim() || 'Hoàn trả NCC';
+        const debtReduced = Math.min(curDebt, totalRefund);
+        if (sup) {
+          sup.totalImported = Math.max(0, (Number(sup.totalImported) || 0) - totalRefund);
+          sup.debt = Math.max(0, (Number(sup.debt) || 0) - debtReduced);
+        }
+
+        const retId = 'TH' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + String((imp.returns || []).length + 1).padStart(2, '0');
+        const returnRec = {
+          id: retId,
+          date: nowDateStr(),
+          reason,
+          staffName: getRole().short,
+          totalRefund,
+          debtReduced,
+          items: retItems
+        };
+        imp.returns = imp.returns || [];
+        imp.returns.unshift(returnRec);
+
+        addLog('Trả hàng NCC', `Phiếu ${retId} (từ ${imp.id}): Trả ${retItems.length} SP (${fmtVND(totalRefund)}) cho ${imp.supplierName} — ${reason}`);
+        pushCloudEvent('supplier_return', { returnRec, impId: imp.id, supplierId: sup?.id, supplierName: imp.supplierName });
+        saveState();
+        closeModal();
+        renderAll();
+        showToast(`Đã hoàn trả NCC phiếu ${retId} (${fmtVND(totalRefund)}) & xóa Serial khỏi kho!`);
+      };
     }
 
     function openAddProductModal() {
