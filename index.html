@@ -44,7 +44,11 @@
           <p class="text-[11px] text-slate-500">Serial & Gia dụng</p>
         </div>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-1.5">
+        <button id="mobileSyncBtn" title="Đồng bộ Google Sheet" class="text-xs font-semibold bg-slate-100 border border-slate-200 rounded-lg px-2 py-1.5 text-slate-600 flex items-center gap-1">
+          <span id="mobileSyncDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+        </button>
         <button id="mobileRoleBtn" class="text-xs font-semibold bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5 text-indigo-700 flex items-center gap-1">
           <i data-lucide="shield" class="w-3.5 h-3.5"></i>
           <span id="mobileRoleLabel">Admin</span>
@@ -104,7 +108,11 @@
           <h2 id="pageTitle" class="text-lg font-bold text-slate-900">Tổng quan cửa hàng</h2>
           <p id="pageSubtitle" class="text-xs text-slate-500">Theo dõi doanh thu, tồn kho Serial & công nợ theo thời gian thực</p>
         </div>
-        <div class="flex items-center gap-3">
+        <div class="flex items-center gap-2.5">
+          <button id="desktopSyncBtn" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold hover:bg-slate-200 transition-colors">
+            <span id="desktopSyncDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+            <span id="desktopSyncLabel">Chưa nối Sheet</span>
+          </button>
           <div id="lowStockBadge" class="hidden cursor-pointer items-center gap-1.5 px-3 py-1.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold hover:bg-rose-100 transition-colors">
             <i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i>
             <span id="lowStockCountText">0 SP sắp hết</span>
@@ -169,10 +177,68 @@
     let posCategoryFilter = 'all';
     let posPage = 1;
     let posCustomerId = '';
+    let posPhone = '';
+    let posNewName = '';
+    let posNewAddr = '';
     let posDiscount = 0;
     let posPaymentMethod = 'Tiền mặt';
     let posOrderDate = '';
     let posPaidInput = '';
+
+    let posDraftCounter = 1;
+    const createEmptyDraft = (num) => ({
+      id: 'D' + Date.now() + '_' + num,
+      label: `Đơn ${num}`,
+      cart: [],
+      customerId: '',
+      phone: '',
+      newName: '',
+      newAddr: '',
+      discount: 0,
+      paymentMethod: 'Tiền mặt',
+      orderDate: '',
+      paidInput: ''
+    });
+    let posDrafts = [createEmptyDraft(1)];
+    let activePosDraftIdx = 0;
+
+    function syncGlobalsToActiveDraft() {
+      const d = posDrafts[activePosDraftIdx];
+      if (!d) return;
+      d.cart = posCart;
+      d.customerId = posCustomerId;
+      d.phone = posPhone;
+      d.newName = posNewName;
+      d.newAddr = posNewAddr;
+      d.discount = posDiscount;
+      d.paymentMethod = posPaymentMethod;
+      d.orderDate = posOrderDate;
+      d.paidInput = posPaidInput;
+    }
+
+    function loadDraftToGlobals(idx) {
+      activePosDraftIdx = Math.max(0, Math.min(idx, posDrafts.length - 1));
+      const d = posDrafts[activePosDraftIdx];
+      posCart = d.cart || [];
+      posCustomerId = d.customerId || '';
+      posPhone = d.phone || '';
+      posNewName = d.newName || '';
+      posNewAddr = d.newAddr || '';
+      posDiscount = d.discount || 0;
+      posPaymentMethod = d.paymentMethod || 'Tiền mặt';
+      posOrderDate = d.orderDate || '';
+      posPaidInput = d.paidInput || '';
+    }
+
+    function getReservedSerialsByOtherDrafts() {
+      syncGlobalsToActiveDraft();
+      const reserved = new Set();
+      posDrafts.forEach((d, idx) => {
+        if (idx === activePosDraftIdx) return;
+        (d.cart || []).forEach(c => (c.serials || []).forEach(sn => reserved.add(sn)));
+      });
+      return reserved;
+    }
     let invSubTab = 'products';
     let invSearch = '';
     let invTypeFilter = 'all';
@@ -254,6 +320,284 @@
         tx.objectStore(IDB_STORE).put(state, IDB_KEY);
       } catch (e) {}
     }
+
+    const SHEET_URL_KEY = 'ductin_sheet_api_url';
+    function getSheetApiUrl() {
+      try { return localStorage.getItem(SHEET_URL_KEY) || (state?.cloudSync?.apiUrl || ''); } catch (e) { return state?.cloudSync?.apiUrl || ''; }
+    }
+    function setSheetApiUrl(url) {
+      const clean = String(url || '').trim();
+      try { if (clean) localStorage.setItem(SHEET_URL_KEY, clean); else localStorage.removeItem(SHEET_URL_KEY); } catch (e) {}
+      if (state) {
+        state.cloudSync = state.cloudSync || { lastSeq: 0, appliedTxIds: [] };
+        state.cloudSync.apiUrl = clean;
+      }
+    }
+    function updateSyncIndicators(syncing = false, ok = null) {
+      const url = getSheetApiUrl();
+      const dDot = document.getElementById('desktopSyncDot');
+      const dLbl = document.getElementById('desktopSyncLabel');
+      const mDot = document.getElementById('mobileSyncDot');
+      if (!url) {
+        if (dDot) dDot.className = 'w-2 h-2 rounded-full bg-slate-400';
+        if (mDot) mDot.className = 'w-2 h-2 rounded-full bg-slate-400';
+        if (dLbl) dLbl.textContent = 'Chưa nối Sheet';
+        return;
+      }
+      if (syncing) {
+        if (dDot) dDot.className = 'w-2 h-2 rounded-full bg-amber-500 animate-pulse';
+        if (mDot) mDot.className = 'w-2 h-2 rounded-full bg-amber-500 animate-pulse';
+        if (dLbl) dLbl.textContent = 'Đang đồng bộ...';
+      } else if (ok === false) {
+        if (dDot) dDot.className = 'w-2 h-2 rounded-full bg-rose-500';
+        if (mDot) mDot.className = 'w-2 h-2 rounded-full bg-rose-500';
+        if (dLbl) dLbl.textContent = 'Lỗi đồng bộ';
+      } else {
+        if (dDot) dDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+        if (mDot) mDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+        if (dLbl) dLbl.textContent = `Đã nối Sheet · ${nowTimeStr()}`;
+      }
+    }
+
+    function applyCloudEvent(ev) {
+      if (!ev || !ev.txId || !state) return false;
+      state.cloudSync = state.cloudSync || { apiUrl: getSheetApiUrl(), lastSeq: 0, appliedTxIds: [] };
+      if (state.cloudSync.appliedTxIds.includes(ev.txId)) return false;
+      const p = ev.payload || {};
+
+      if (ev.type === 'sale' && p.order) {
+        if (!state.orders.some(o => o.id === p.order.id)) {
+          if (p.newCustomer && !state.customers.some(c => c.id === p.newCustomer.id)) {
+            state.customers.unshift(p.newCustomer);
+          }
+          (p.order.items || []).forEach(it => {
+            const prod = state.products.find(x => x.id === it.productId || x.sku === it.sku);
+            if (!prod) return;
+            if (prod.hasSerial && Array.isArray(it.serials)) {
+              prod.serials = prod.serials.filter(s => !it.serials.includes(s.code));
+            } else {
+              prod.stock = Math.max(0, (Number(prod.stock) || 0) - (Number(it.qty) || 0));
+            }
+          });
+          if (p.order.customerId) {
+            const c = state.customers.find(x => x.id === p.order.customerId);
+            if (c) {
+              c.totalSpent = (c.totalSpent || 0) + (p.order.total || 0);
+              c.tier = calcCustomerTier(c.totalSpent);
+            }
+          }
+          state.orders.unshift(p.order);
+        }
+      } else if (ev.type === 'import' && p.imp) {
+        if (!state.imports.some(i => i.id === p.imp.id)) {
+          (p.imp.items || []).forEach(it => {
+            const prod = state.products.find(x => x.id === it.productId || x.sku === it.sku);
+            if (!prod) return;
+            if (prod.hasSerial && Array.isArray(it.serials)) {
+              const exist = new Set(prod.serials.map(s => s.code));
+              it.serials.forEach(code => {
+                if (!exist.has(code)) prod.serials.push({ code, status: 'in_stock', importDate: p.imp.date, orderId: null, soldDate: null, customerId: null });
+              });
+            } else {
+              prod.stock = (Number(prod.stock) || 0) + (Number(it.qty) || 0);
+            }
+            if (it.unitCost !== undefined) prod.costPrice = it.unitCost;
+          });
+          state.imports.unshift(p.imp);
+        }
+      } else if (ev.type === 'price' && p.productId) {
+        const prod = state.products.find(x => x.id === p.productId || x.sku === p.sku);
+        if (prod) { prod.costPrice = p.costPrice; prod.sellPrice = p.sellPrice; }
+      } else if (ev.type === 'debt' && p.orderId) {
+        const ord = state.orders.find(o => o.id === p.orderId);
+        if (ord) ord.paidAmount = Math.min(ord.total, p.paidAmount);
+      } else if (ev.type === 'add_product' && p.product) {
+        if (!state.products.some(x => x.id === p.product.id || x.sku === p.product.sku)) {
+          state.products.unshift(p.product);
+        }
+      } else if (ev.type === 'add_customer' && p.customer) {
+        if (!state.customers.some(x => x.id === p.customer.id)) {
+          state.customers.unshift(p.customer);
+        }
+      } else if (ev.type === 'pins' && p.pinCodes) {
+        state.pinCodes = p.pinCodes;
+      }
+
+      state.cloudSync.appliedTxIds.push(ev.txId);
+      if (state.cloudSync.appliedTxIds.length > 500) state.cloudSync.appliedTxIds = state.cloudSync.appliedTxIds.slice(-500);
+      return true;
+    }
+
+    async function pullFromCloud(silent = true) {
+      const url = getSheetApiUrl();
+      if (!url) { updateSyncIndicators(false); return { ok: false, noUrl: true }; }
+      updateSyncIndicators(true);
+      try {
+        state.cloudSync = state.cloudSync || { apiUrl: url, lastSeq: 0, appliedTxIds: [] };
+        const since = Number(state.cloudSync.lastSeq) || 0;
+        const res = await fetch(`${url}?action=pull&since=${since}`, { method: 'GET' });
+        const data = await res.json();
+        if (!data || !data.ok) throw new Error(data?.error || 'Pull failed');
+        let changed = false;
+        (data.events || []).forEach(ev => { if (applyCloudEvent(ev)) changed = true; });
+        if (data.latestSeq !== undefined) state.cloudSync.lastSeq = Math.max(since, Number(data.latestSeq) || 0);
+        if (changed) {
+          await saveState();
+          renderAll();
+          if (!silent) showToast(`Đã đồng bộ ${data.events.length} cập nhật mới từ Google Sheet!`);
+        } else if (!silent) {
+          showToast('Dữ liệu đang ở bản mới nhất từ Google Sheet!');
+        }
+        updateSyncIndicators(false, true);
+        return { ok: true, count: (data.events || []).length };
+      } catch (err) {
+        updateSyncIndicators(false, false);
+        if (!silent) showToast('Không thể kết nối Google Sheet. Kiểm tra lại mạng hoặc link Apps Script!', 'error');
+        return { ok: false, error: err.message };
+      }
+    }
+
+    async function pushCloudEvent(type, payload, strictSerialCheck = false) {
+      const url = getSheetApiUrl();
+      if (!url) return { ok: true, offline: true };
+      const txId = 'TX_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      state.cloudSync = state.cloudSync || { apiUrl: url, lastSeq: 0, appliedTxIds: [] };
+      try {
+        updateSyncIndicators(true);
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ txId, type, staff: getRole().short, payload })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          updateSyncIndicators(false, false);
+          return data;
+        }
+        state.cloudSync.appliedTxIds.push(txId);
+        if (data.seq) state.cloudSync.lastSeq = Math.max(Number(state.cloudSync.lastSeq) || 0, Number(data.seq));
+        updateSyncIndicators(false, true);
+        return { ok: true, txId };
+      } catch (err) {
+        updateSyncIndicators(false, false);
+        if (strictSerialCheck) {
+          return { ok: false, networkError: true, error: 'Mất kết nối mạng tới Google Sheet!' };
+        }
+        return { ok: false, offlineQueued: true };
+      }
+    }
+
+    const APPS_SCRIPT_CODE = `// Dán toàn bộ mã này vào Google Sheet -> Tiện ích mở rộng -> Apps Script
+function doGet(e) {
+  var action = (e && e.parameter && e.parameter.action) || 'ping';
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (action === 'ping') {
+    return jsonOut({ ok: true, store: ss.getName() });
+  }
+  if (action === 'pull') {
+    var since = Number((e && e.parameter && e.parameter.since) || 0);
+    var sh = getOrCreateLogSheet(ss);
+    var lastRow = sh.getLastRow();
+    var events = [];
+    if (lastRow > 1) {
+      var rows = sh.getRange(2, 1, lastRow - 1, 5).getValues();
+      for (var i = 0; i < rows.length; i++) {
+        var seq = Number(rows[i][0]);
+        if (seq > since) {
+          try {
+            events.push({ seq: seq, txId: rows[i][1], type: rows[i][2], staff: rows[i][3], payload: JSON.parse(rows[i][4]) });
+          } catch (err) {}
+        }
+      }
+    }
+    return jsonOut({ ok: true, latestSeq: Math.max(0, lastRow - 1), events: events });
+  }
+  return jsonOut({ ok: false, error: 'UNKNOWN_ACTION' });
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var body = JSON.parse(e.postData.contents);
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var logSh = getOrCreateLogSheet(ss);
+    var soldSh = getOrCreateSoldSheet(ss);
+
+    if (body.type === 'sale' && body.payload && body.payload.order) {
+      var order = body.payload.order;
+      var soldSet = getSoldSerialMap(soldSh);
+      var items = order.items || [];
+      for (var i = 0; i < items.length; i++) {
+        var sns = items[i].serials || [];
+        for (var j = 0; j < sns.length; j++) {
+          if (soldSet[sns[j]]) {
+            return jsonOut({ ok: false, error: 'SERIAL_ALREADY_SOLD', serial: sns[j] });
+          }
+        }
+      }
+      var newSoldRows = [];
+      for (var i = 0; i < items.length; i++) {
+        var sns = items[i].serials || [];
+        for (var j = 0; j < sns.length; j++) {
+          newSoldRows.push([sns[j], order.id, order.date, body.staff || '']);
+        }
+      }
+      if (newSoldRows.length > 0) {
+        soldSh.getRange(soldSh.getLastRow() + 1, 1, newSoldRows.length, 4).setValues(newSoldRows);
+      }
+      appendOrderToMainSheet(ss, order);
+    }
+
+    var seq = logSh.getLastRow();
+    logSh.appendRow([seq, body.txId, body.type, body.staff || '', JSON.stringify(body.payload || {})]);
+    return jsonOut({ ok: true, seq: seq });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getOrCreateLogSheet(ss) {
+  var sh = ss.getSheetByName('AppSync_Log');
+  if (!sh) {
+    sh = ss.insertSheet('AppSync_Log');
+    sh.appendRow(['Seq', 'TxId', 'Type', 'Staff', 'PayloadJSON']);
+  }
+  return sh;
+}
+function getOrCreateSoldSheet(ss) {
+  var sh = ss.getSheetByName('AppSync_SoldSerials');
+  if (!sh) {
+    sh = ss.insertSheet('AppSync_SoldSerials');
+    sh.appendRow(['Serial', 'OrderId', 'Date', 'Staff']);
+  }
+  return sh;
+}
+function getSoldSerialMap(soldSh) {
+  var map = {};
+  var lr = soldSh.getLastRow();
+  if (lr > 1) {
+    var vals = soldSh.getRange(2, 1, lr - 1, 1).getValues();
+    for (var i = 0; i < vals.length; i++) { if (vals[i][0]) map[String(vals[i][0])] = true; }
+  }
+  return map;
+}
+function appendOrderToMainSheet(ss, order) {
+  var main = ss.getSheetByName('Đơn Hàng Mới');
+  if (!main) {
+    main = ss.insertSheet('Đơn Hàng Mới');
+    main.appendRow(['Ngày bán', 'Mã đơn', 'Khách hàng', 'SĐT', 'Địa chỉ', 'Mã SP', 'Tên sản phẩm', 'Serial / -CHUNG', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Thanh toán']);
+  }
+  var items = order.items || [];
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    var snText = (it.serials && it.serials.length) ? it.serials.join(', ') : (it.sku + '-CHUNG');
+    main.appendRow([order.date, order.id, order.customerName, order.phone || '', order.address || '', it.sku, it.name, snText, it.qty, it.unitPrice, it.qty * it.unitPrice, order.paymentMethod]);
+  }
+}
+function jsonOut(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}`;
 
     const fmtVND = (n) => new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0)) + '₫';
     const getRole = () => ROLES.find(r => r.id === state.currentRole) || ROLES[0];
@@ -921,6 +1265,11 @@
         return false;
       }
       const exactSerial = foundProd.serials.find(s => s.status === 'in_stock' && s.code.toLowerCase() === code.toLowerCase()).code;
+      if (getReservedSerialsByOtherDrafts().has(exactSerial)) {
+        playBeep(false);
+        showToast(`Serial ${exactSerial} đang được giữ ở đơn nháp khác!`, 'warning');
+        return false;
+      }
       const existing = posCart.find(c => c.productId === foundProd.id);
       if (existing) {
         if (existing.serials.includes(exactSerial)) {
@@ -951,15 +1300,13 @@
         return;
       }
 
+      syncGlobalsToActiveDraft();
       const q = posSearch.trim().toLowerCase();
-      const filteredProducts = state.products.filter(p => {
-        const matchSearch = !q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
+      const suggestedProducts = q ? state.products.filter(p => {
+        const matchSearch = p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
         const matchCat = posCategoryFilter === 'all' || (posCategoryFilter === 'serial' && p.hasSerial) || (posCategoryFilter === 'noserial' && !p.hasSerial);
         return matchSearch && matchCat;
-      });
-      const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
-      if (posPage > totalPages) posPage = 1;
-      const pagedProducts = filteredProducts.slice((posPage - 1) * PAGE_SIZE, posPage * PAGE_SIZE);
+      }).slice(0, 15) : [];
 
       let subtotal = 0;
       posCart.forEach(item => {
@@ -972,93 +1319,136 @@
       const debtVal = Math.max(0, grandTotal - paidVal);
 
       const selectedCust = state.customers.find(c => c.id === posCustomerId);
+      const phoneDigits = posPhone.replace(/\D/g, '');
+      const showNewCustFields = !selectedCust && phoneDigits.length >= 6;
 
       container.innerHTML = `
-        <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          <div class="xl:col-span-7 space-y-4">
-            <!-- Quick Barcode / Multi-Serial Scanner Bar -->
-            <div class="bg-indigo-50/80 border border-indigo-200 rounded-2xl p-3.5 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
-              <div class="flex items-center gap-2 text-indigo-800 text-xs font-bold shrink-0">
-                <i data-lucide="scan-barcode" class="w-4 h-4"></i>
-                <span>Quét Serial vào đơn:</span>
-              </div>
-              <div class="flex-1 flex gap-2">
-                <input id="posBarcodeInput" type="text" placeholder="Bắn súng quét USB hoặc gõ mã Serial + Enter (quét liên tục nhiều SP)..." class="flex-1 text-sm font-mono bg-white border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                <button id="posCamScanBtn" class="px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 inline-flex items-center gap-1.5 shrink-0">
-                  <i data-lucide="camera" class="w-4 h-4"></i>
-                  <span class="hidden sm:inline">Camera</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex flex-col sm:flex-row gap-3">
-              <div class="relative flex-1">
-                <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
-                <input id="posSearchInput" type="text" value="${posSearch}" placeholder="Tìm tên sản phẩm, mã SP (${state.products.length.toLocaleString('vi-VN')} SP)..." class="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              </div>
-              <div class="flex gap-1.5 bg-slate-100 p-1 rounded-xl shrink-0">
-                <button data-filter="all" class="pos-filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold ${posCategoryFilter === 'all' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}">Tất cả</button>
-                <button data-filter="serial" class="pos-filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold ${posCategoryFilter === 'serial' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}">Có Serial</button>
-                <button data-filter="noserial" class="pos-filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold ${posCategoryFilter === 'noserial' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}">Không Serial</button>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              ${pagedProducts.map(p => {
-                const stock = getProductStock(p);
-                const inCartItem = posCart.find(c => c.productId === p.id);
-                const inCartQty = inCartItem ? inCartItem.qty : 0;
-                const isLow = stock > 0 && stock <= p.minStock;
-                return `
-                  <div class="bg-white rounded-2xl p-4 border ${inCartQty > 0 ? 'border-indigo-500 ring-1 ring-indigo-500/20' : 'border-slate-200'} shadow-xs flex flex-col justify-between gap-3 hover:border-indigo-300 transition-all">
-                    <div>
-                      <div class="flex items-start justify-between gap-2 mb-1.5">
-                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${p.hasSerial ? 'bg-indigo-50 text-indigo-700' : 'bg-sky-50 text-sky-700'}">
-                          <i data-lucide="${p.hasSerial ? 'barcode' : 'package'}" class="w-3 h-3"></i>
-                          ${p.hasSerial ? 'Có Serial' : 'Không Serial'}
-                        </span>
-                        <span class="text-xs font-semibold ${stock === 0 ? 'text-rose-600' : isLow ? 'text-amber-600' : 'text-emerald-600'}">
-                          Tồn: ${stock} ${p.unit}
-                        </span>
-                      </div>
-                      <h4 class="font-bold text-slate-900 text-sm leading-snug line-clamp-2">${p.name}</h4>
-                      <div class="text-xs text-slate-400 mt-0.5">Mã: ${p.sku} · BH ${p.warrantyMonths}T</div>
-                    </div>
-                    <div class="flex items-center justify-between pt-2 border-t border-slate-100">
-                      <span class="font-bold text-indigo-700 text-sm">${p.sellPrice ? fmtVND(p.sellPrice) : 'Nhập giá khi bán'}</span>
-                      <button data-pid="${p.id}" ${stock === 0 ? 'disabled' : ''} class="pos-add-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ${stock === 0 ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700'} transition-colors">
-                        <i data-lucide="${p.hasSerial ? 'list-checks' : 'plus'}" class="w-3.5 h-3.5"></i>
-                        <span>${p.hasSerial ? (inCartQty ? `Đã chọn ${inCartQty}` : 'Chọn Serial') : (inCartQty ? `Thêm (${inCartQty})` : 'Thêm')}</span>
-                      </button>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-
-            <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-              ${renderPagination(filteredProducts.length, posPage, 'pos-page-btn')}
-            </div>
+        <div class="space-y-4">
+          <!-- Multi-Order Parallel Tabs -->
+          <div class="flex items-center gap-2 overflow-x-auto pb-1">
+            ${posDrafts.map((d, idx) => {
+              const isAct = idx === activePosDraftIdx;
+              const dQty = (d.cart || []).reduce((s, c) => s + c.qty, 0);
+              const dCust = d.customerId ? state.customers.find(c => c.id === d.customerId) : null;
+              const tabTitle = dCust ? dCust.name.split(' ').slice(-2).join(' ') : (d.phone ? d.phone : d.label);
+              return `
+                <div class="inline-flex items-center rounded-xl border ${isAct ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'} shrink-0">
+                  <button data-draft-idx="${idx}" class="pos-draft-tab px-3 py-2 text-xs font-bold inline-flex items-center gap-1.5">
+                    <span>${tabTitle}</span>
+                    ${dQty > 0 ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] ${isAct ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'}">${dQty}</span>` : ''}
+                  </button>
+                  ${posDrafts.length > 1 ? `<button data-close-draft="${idx}" class="pos-close-draft pr-2.5 py-2 text-xs opacity-75 hover:opacity-100 font-bold" title="Đóng đơn này">×</button>` : ''}
+                </div>
+              `;
+            }).join('')}
+            <button id="addNewDraftOrderBtn" class="px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold hover:bg-emerald-100 inline-flex items-center gap-1 shrink-0">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i> Tạo đơn mới
+            </button>
           </div>
 
-          <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4 sticky top-20">
-            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 class="font-bold text-slate-900 flex items-center gap-2">
-                <i data-lucide="shopping-bag" class="w-4 h-4 text-indigo-600"></i>
-                Đơn hàng (${posCart.reduce((s, c) => s + c.qty, 0)} SP)
-              </h3>
-              ${posCart.length ? `<button id="clearCartBtn" class="text-xs text-rose-600 hover:text-rose-700 font-medium">Xóa giỏ</button>` : ''}
+          <!-- Step 1: Customer Phone Lookup AT THE TOP -->
+          <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-2.5">
+            <div class="flex flex-col sm:flex-row gap-2 sm:items-center">
+              <div class="flex items-center gap-2 text-slate-800 text-xs font-bold shrink-0">
+                <i data-lucide="phone" class="w-4 h-4 text-indigo-600"></i>
+                <span>SĐT Khách hàng:</span>
+              </div>
+              <div class="flex-1 flex gap-2">
+                <input id="posPhoneLookupInput" type="tel" inputmode="numeric" value="${posPhone}" placeholder="Nhập SĐT khách (tự động nhận khách cũ hoặc tạo khách mới)..." class="flex-1 text-sm font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <button id="pickCustModalBtn" type="button" class="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-indigo-50 hover:text-indigo-700 shrink-0">Danh bạ</button>
+                ${(selectedCust || posPhone) ? `<button id="clearCustBtn" type="button" class="px-2.5 py-2 rounded-xl bg-rose-50 text-rose-600 text-xs font-semibold hover:bg-rose-100 shrink-0">Xóa</button>` : ''}
+              </div>
+            </div>
+            ${selectedCust ? `
+              <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                <div class="text-emerald-900">
+                  <span class="font-bold">✓ Khách cũ: ${selectedCust.name}</span>
+                  <span class="text-emerald-700"> · ${selectedCust.phone || '-'} · ${selectedCust.address || 'Chưa có địa chỉ'}</span>
+                </div>
+                <span class="px-2 py-0.5 rounded-full bg-white text-emerald-700 font-bold border border-emerald-200">Hạng ${selectedCust.tier}</span>
+              </div>
+            ` : showNewCustFields ? `
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                <input id="posNewCustNameInput" type="text" value="${posNewName}" placeholder="Tên khách hàng mới (*)" class="text-sm bg-indigo-50/50 border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <input id="posNewCustAddrInput" type="text" value="${posNewAddr}" placeholder="Địa chỉ giao hàng (không bắt buộc)" class="text-sm bg-indigo-50/50 border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              </div>
+            ` : `<div class="text-[11px] text-slate-400">Để trống nếu bán <b>Khách lẻ</b>. Nhập SĐT để tự tìm khách cũ hoặc thêm khách mới ngay tại đây.</div>`}
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            <!-- Step 2: Compact Scanner & Search-on-demand Product Picker -->
+            <div class="xl:col-span-6 space-y-3">
+              <div class="bg-indigo-50/80 border border-indigo-200 rounded-2xl p-3.5 space-y-2.5">
+                <div class="flex items-center gap-2 text-indigo-800 text-xs font-bold">
+                  <i data-lucide="scan-barcode" class="w-4 h-4"></i>
+                  <span>Quét mã Serial vào đơn:</span>
+                </div>
+                <div class="flex gap-2">
+                  <input id="posBarcodeInput" type="text" placeholder="Bắn súng quét USB hoặc gõ Serial + Enter..." class="flex-1 text-sm font-mono bg-white border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  <button id="posCamScanBtn" class="px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 inline-flex items-center gap-1.5 shrink-0">
+                    <i data-lucide="camera" class="w-4 h-4"></i>
+                    <span>Quét Camera</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-3">
+                <div class="flex flex-col sm:flex-row gap-2">
+                  <div class="relative flex-1">
+                    <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+                    <input id="posSearchInput" type="text" value="${posSearch}" placeholder="Gõ tên hoặc mã SP để hiện gợi ý..." class="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
+                  <div class="flex gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+                    <button data-filter="all" class="pos-filter-btn px-2.5 py-1 rounded-lg text-xs font-semibold ${posCategoryFilter === 'all' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}">Tất cả</button>
+                    <button data-filter="serial" class="pos-filter-btn px-2.5 py-1 rounded-lg text-xs font-semibold ${posCategoryFilter === 'serial' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}">Serial</button>
+                    <button data-filter="noserial" class="pos-filter-btn px-2.5 py-1 rounded-lg text-xs font-semibold ${posCategoryFilter === 'noserial' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}">Không Serial</button>
+                  </div>
+                </div>
+
+                ${!q ? `
+                  <div class="text-xs text-slate-400 text-center py-3 border border-dashed border-slate-200 rounded-xl">
+                    Gõ tên hoặc mã sản phẩm vào ô trên để hiện gợi ý (đang ẩn ${state.products.length.toLocaleString('vi-VN')} SP cho gọn màn hình).
+                  </div>
+                ` : suggestedProducts.length === 0 ? `
+                  <div class="text-xs text-slate-500 text-center py-4">Không tìm thấy sản phẩm nào khớp với "<b>${posSearch}</b>".</div>
+                ` : `
+                  <div class="divide-y divide-slate-100 max-h-80 overflow-y-auto border border-slate-100 rounded-xl">
+                    ${suggestedProducts.map(p => {
+                      const stock = getProductStock(p);
+                      const inCartItem = posCart.find(c => c.productId === p.id);
+                      const inCartQty = inCartItem ? inCartItem.qty : 0;
+                      return `
+                        <div class="p-3 flex items-center justify-between gap-3 hover:bg-slate-50">
+                          <div class="min-w-0">
+                            <div class="font-semibold text-sm text-slate-900 truncate">${p.name}</div>
+                            <div class="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                              <span class="font-mono">${p.sku}</span>
+                              <span>·</span>
+                              <span class="${stock === 0 ? 'text-rose-600 font-semibold' : 'text-emerald-600 font-semibold'}">Tồn: ${stock}</span>
+                              <span>·</span>
+                              <span class="font-bold text-indigo-700">${p.sellPrice ? fmtVND(p.sellPrice) : 'Nhập giá'}</span>
+                            </div>
+                          </div>
+                          <button data-pid="${p.id}" ${stock === 0 ? 'disabled' : ''} class="pos-add-btn px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 ${stock === 0 ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700'}">
+                            ${p.hasSerial ? (inCartQty ? `Đã chọn ${inCartQty}` : 'Chọn Serial') : (inCartQty ? `+1 (${inCartQty})` : '+ Thêm')}
+                          </button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                `}
+              </div>
             </div>
 
-            <div class="flex items-center gap-2">
-              <div class="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm flex items-center justify-between">
-                <span class="truncate">${selectedCust ? `<b>${selectedCust.name}</b> (${selectedCust.phone})` : 'Khách lẻ (Mặc định)'}</span>
-                <button id="pickCustModalBtn" class="text-xs font-semibold text-indigo-600 hover:underline shrink-0 ml-2">Chọn khách</button>
+            <!-- Step 3: Active Order Cart & Checkout -->
+            <div class="xl:col-span-6 bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
+              <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                  <i data-lucide="shopping-bag" class="w-4 h-4 text-indigo-600"></i>
+                  ${posDrafts[activePosDraftIdx]?.label || 'Đơn hàng'} (${posCart.reduce((s, c) => s + c.qty, 0)} SP)
+                </h3>
+                ${posCart.length ? `<button id="clearCartBtn" class="text-xs text-rose-600 hover:text-rose-700 font-medium">Xóa giỏ</button>` : ''}
               </div>
-              <button id="quickAddCustBtn" title="Thêm khách hàng mới" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold">
-                <i data-lucide="user-plus" class="w-4 h-4"></i>
-              </button>
-            </div>
 
             <div class="space-y-2.5 max-h-64 overflow-y-auto pr-1">
               ${posCart.length === 0
@@ -1150,6 +1540,7 @@
             </div>
           </div>
         </div>
+        </div>
       `;
 
       // POS Barcode Scanner Input
@@ -1197,9 +1588,78 @@
       container.querySelectorAll('.pos-filter-btn').forEach(b => {
         b.addEventListener('click', () => { posCategoryFilter = b.dataset.filter; posPage = 1; renderPOS(container); lucide.createIcons(); });
       });
-      container.querySelectorAll('.pos-page-btn').forEach(b => {
-        b.addEventListener('click', () => { posPage = Number(b.dataset.page); renderPOS(container); lucide.createIcons(); });
+      container.querySelectorAll('.pos-draft-tab').forEach(b => {
+        b.addEventListener('click', () => {
+          syncGlobalsToActiveDraft();
+          loadDraftToGlobals(Number(b.dataset.draftIdx));
+          renderPOS(container);
+          lucide.createIcons();
+        });
       });
+      container.querySelectorAll('.pos-close-draft').forEach(b => {
+        b.addEventListener('click', () => {
+          const idx = Number(b.dataset.closeDraft);
+          if (posDrafts.length <= 1) return;
+          posDrafts.splice(idx, 1);
+          loadDraftToGlobals(Math.min(activePosDraftIdx, posDrafts.length - 1));
+          renderPOS(container);
+          lucide.createIcons();
+        });
+      });
+      document.getElementById('addNewDraftOrderBtn').addEventListener('click', () => {
+        syncGlobalsToActiveDraft();
+        posDraftCounter += 1;
+        posDrafts.push(createEmptyDraft(posDraftCounter));
+        loadDraftToGlobals(posDrafts.length - 1);
+        renderPOS(container);
+        lucide.createIcons();
+      });
+
+      const phoneInp = document.getElementById('posPhoneLookupInput');
+      phoneInp.addEventListener('input', (e) => {
+        posPhone = e.target.value;
+        const digits = posPhone.replace(/\D/g, '');
+        if (digits.length >= 6) {
+          const matched = state.customers.find(c => {
+            const cd = String(c.phone || '').replace(/\D/g, '');
+            return cd && (cd === digits || (digits.length >= 8 && cd.endsWith(digits)));
+          });
+          if (matched) {
+            posCustomerId = matched.id;
+            renderPOS(container);
+            lucide.createIcons();
+            const pEl = document.getElementById('posPhoneLookupInput');
+            pEl.focus();
+            pEl.setSelectionRange(pEl.value.length, pEl.value.length);
+            return;
+          }
+        }
+        const hadCust = !!posCustomerId;
+        posCustomerId = '';
+        if (hadCust || digits.length === 6 || digits.length === 5) {
+          renderPOS(container);
+          lucide.createIcons();
+          const pEl = document.getElementById('posPhoneLookupInput');
+          pEl.focus();
+          pEl.setSelectionRange(pEl.value.length, pEl.value.length);
+        }
+      });
+
+      const clearCustBtn = document.getElementById('clearCustBtn');
+      if (clearCustBtn) {
+        clearCustBtn.addEventListener('click', () => {
+          posCustomerId = '';
+          posPhone = '';
+          posNewName = '';
+          posNewAddr = '';
+          renderPOS(container);
+          lucide.createIcons();
+        });
+      }
+      const newNameEl = document.getElementById('posNewCustNameInput');
+      if (newNameEl) newNameEl.addEventListener('input', (e) => { posNewName = e.target.value; });
+      const newAddrEl = document.getElementById('posNewCustAddrInput');
+      if (newAddrEl) newAddrEl.addEventListener('input', (e) => { posNewAddr = e.target.value; });
 
       container.querySelectorAll('.pos-add-btn, .pos-edit-serial-btn').forEach(b => {
         b.addEventListener('click', () => {
@@ -1279,7 +1739,7 @@
       if (clearBtn) clearBtn.addEventListener('click', () => { posCart = []; renderPOS(container); lucide.createIcons(); });
 
       document.getElementById('pickCustModalBtn').addEventListener('click', openCustomerPickerModal);
-      document.getElementById('quickAddCustBtn').addEventListener('click', openAddCustomerModal);
+
       document.getElementById('posDiscountInput').addEventListener('change', (e) => { posDiscount = Number(e.target.value) || 0; renderPOS(container); lucide.createIcons(); });
       document.getElementById('posPayMethodSelect').addEventListener('change', (e) => { posPaymentMethod = e.target.value; });
       document.getElementById('posPaidInput').addEventListener('change', (e) => { posPaidInput = e.target.value; renderPOS(container); lucide.createIcons(); });
@@ -1303,7 +1763,7 @@
         footerHtml: `<button id="closeCustPickBtn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-200/70">Đóng</button>`
       });
       document.getElementById('closeCustPickBtn').onclick = closeModal;
-      document.getElementById('selectWalkInBtn').onclick = () => { posCustomerId = ''; closeModal(); renderAll(); };
+      document.getElementById('selectWalkInBtn').onclick = () => { posCustomerId = ''; posPhone = ''; closeModal(); renderAll(); };
 
       const renderList = (q) => {
         const ql = q.trim().toLowerCase();
@@ -1320,7 +1780,7 @@
         `).join('') || '<div class="text-xs text-slate-400 text-center py-4">Không tìm thấy khách hàng.</div>';
 
         listEl.querySelectorAll('.cust-pick-row').forEach(b => {
-          b.onclick = () => { posCustomerId = b.dataset.cid; closeModal(); renderAll(); };
+          b.onclick = () => { posCustomerId = b.dataset.cid; const mc = state.customers.find(x => x.id === posCustomerId); posPhone = mc ? (mc.phone || '') : ''; closeModal(); renderAll(); };
         });
       };
       renderList('');
@@ -1329,6 +1789,7 @@
 
     function openSerialPickerModal(prod) {
       const avail = getAvailableSerials(prod);
+      const reservedOther = getReservedSerialsByOtherDrafts();
       const existing = posCart.find(c => c.productId === prod.id);
       const selectedSet = new Set(existing ? existing.serials : []);
 
@@ -1340,15 +1801,18 @@
             <input id="modalSerialScanInput" type="text" placeholder="Quét hoặc gõ nhanh Serial + Enter để tự động đánh dấu..." class="w-full text-sm font-mono bg-indigo-50/70 border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
             <p class="text-xs text-slate-500">Có thể chọn nhiều Serial cho sản phẩm này trong 1 đơn (Còn ${avail.length} máy trong kho):</p>
             <div class="space-y-2 max-h-60 overflow-y-auto">
-              ${avail.map(s => `
-                <label class="flex items-center justify-between p-3 rounded-xl border border-slate-200 hover:bg-indigo-50/50 cursor-pointer">
+              ${avail.map(s => {
+                const isHeld = reservedOther.has(s.code);
+                return `
+                <label class="flex items-center justify-between p-3 rounded-xl border ${isHeld ? 'border-amber-200 bg-amber-50/50 opacity-70 cursor-not-allowed' : 'border-slate-200 hover:bg-indigo-50/50 cursor-pointer'}">
                   <div class="flex items-center gap-3">
-                    <input type="checkbox" value="${s.code}" ${selectedSet.has(s.code) ? 'checked' : ''} class="serial-pick-cb w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
+                    <input type="checkbox" value="${s.code}" ${selectedSet.has(s.code) ? 'checked' : ''} ${isHeld ? 'disabled' : ''} class="serial-pick-cb w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
                     <span class="font-mono font-semibold text-sm text-slate-900">${s.code}</span>
                   </div>
-                  <span class="text-xs text-slate-400">Nhập: ${s.importDate}</span>
+                  <span class="text-xs ${isHeld ? 'text-amber-700 font-semibold' : 'text-slate-400'}">${isHeld ? 'Đang giữ ở đơn khác' : `Nhập: ${s.importDate}`}</span>
                 </label>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           </div>
         `,
@@ -1392,10 +1856,49 @@
       };
     }
 
-    function handleCheckout(subtotal, discount, grandTotal, paidVal, debtVal) {
+    async function handleCheckout(subtotal, discount, grandTotal, paidVal, debtVal) {
+      // Re-verify against latest IndexedDB state to prevent duplicate serial export across tabs
+      try {
+        const db = await openIDB();
+        const latest = await new Promise((resolve) => {
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        });
+        if (latest && Array.isArray(latest.products)) {
+          for (const item of posCart) {
+            if (!item.serials || item.serials.length === 0) continue;
+            const lp = latest.products.find(x => x.id === item.productId);
+            const inStockCodes = new Set((lp?.serials || []).filter(s => s.status === 'in_stock').map(s => s.code));
+            const conflict = item.serials.find(sn => !inStockCodes.has(sn));
+            if (conflict) {
+              playBeep(false);
+              showToast(`Cảnh báo: Serial ${conflict} vừa được xuất bán ở tab/phiên khác!`, 'error');
+              state = normalizeBackupData(latest);
+              renderAll();
+              return;
+            }
+          }
+        }
+      } catch (e) {}
       if (posCart.length === 0) return;
+      let createdCustObj = null;
+      if (!posCustomerId && (posPhone.trim() || posNewName.trim())) {
+        createdCustObj = {
+          id: 'KH' + String(state.customers.length + 1).padStart(4, '0') + '-' + Date.now().toString().slice(-3),
+          name: posNewName.trim() || ('Khách ' + posPhone.trim()),
+          phone: posPhone.trim(),
+          address: posNewAddr.trim(),
+          tier: 'Thường',
+          points: 0,
+          totalSpent: 0
+        };
+        state.customers.unshift(createdCustObj);
+        posCustomerId = createdCustObj.id;
+      }
       if (debtVal > 0 && !posCustomerId) {
-        showToast('Vui lòng chọn hoặc thêm khách hàng để ghi công nợ!', 'warning');
+        showToast('Vui lòng nhập SĐT / chọn khách hàng để ghi công nợ!', 'warning');
         return;
       }
 
@@ -1452,13 +1955,30 @@
         items: orderItems
       };
 
+      if (getSheetApiUrl()) {
+        const cloudRes = await pushCloudEvent('sale', { order: newOrder, newCustomer: createdCustObj || null }, true);
+        if (!cloudRes.ok) {
+          if (cloudRes.error === 'SERIAL_ALREADY_SOLD') {
+            playBeep(false);
+            showToast(`Cảnh báo: Serial ${cloudRes.serial} vừa được nhân viên khác bán trên Google Sheet!`, 'error');
+            await pullFromCloud(true);
+            return;
+          }
+          showToast(cloudRes.error || 'Không thể đồng bộ đơn lên Google Sheet (kiểm tra mạng)!', 'error');
+          return;
+        }
+      }
       state.orders.unshift(newOrder);
       addLog('Bán hàng', `Tạo đơn ${orderId} - Khách: ${newOrder.customerName} - Tổng: ${fmtVND(grandTotal)}${debtVal > 0 ? ` (Nợ ${fmtVND(debtVal)})` : ''}`);
 
-      posCart = [];
-      posDiscount = 0;
-      posPaidInput = '';
-      posOrderDate = '';
+      if (posDrafts.length > 1) {
+        posDrafts.splice(activePosDraftIdx, 1);
+        loadDraftToGlobals(Math.min(activePosDraftIdx, posDrafts.length - 1));
+      } else {
+        posDrafts[0] = createEmptyDraft(1);
+        loadDraftToGlobals(0);
+      }
+      posSearch = '';
       saveState();
       renderAll();
       showToast(`Đã tạo đơn ${orderId} thành công!`);
@@ -1701,6 +2221,7 @@
             p.costPrice = newCost;
             p.sellPrice = newSell;
             addLog('Cập nhật giá', `${p.name} (${p.sku}): Giá nhập ${fmtVND(newCost)} · Giá bán ${fmtVND(newSell)}`);
+            pushCloudEvent('price', { productId: p.id, sku: p.sku, costPrice: newCost, sellPrice: newSell });
             saveState();
             closeModal();
             renderInventoryProducts(el);
@@ -2124,6 +2645,7 @@
         });
 
         addLog('Nhập kho', `Phiếu ${impId}: Nhập ${qty} ${p.unit} ${p.name} (${fmtVND(totalCost)}) từ ${sup.name}`);
+        pushCloudEvent('import', { imp: state.imports[0] });
         saveState();
         renderAll();
         showToast(`Đã nhập ${qty} ${p.unit} ${p.name} vào kho!`);
@@ -2259,6 +2781,7 @@
 
         state.products.unshift(newP);
         addLog('Thêm sản phẩm', `Thêm ${name} (${hasSerial ? `${initSerials.length} Serial` : `${initStock} cái`})`);
+        pushCloudEvent('add_product', { product: state.products[0] });
         saveState();
         closeModal();
         renderAll();
@@ -2394,6 +2917,7 @@
             if (amt <= 0) return;
             o.paidAmount += amt;
             addLog('Thu nợ', `Thu ${fmtVND(amt)} cho đơn ${o.id} (${o.customerName})`);
+            pushCloudEvent('debt', { orderId: o.id, paidAmount: o.paidAmount });
             saveState();
             closeModal();
             renderAll();
@@ -2688,6 +3212,7 @@
         state.customers.unshift(newC);
         posCustomerId = newC.id;
         addLog('Thêm khách hàng', `Thêm mới ${name} (${phone})`);
+        pushCloudEvent('add_customer', { customer: newC });
         saveState();
         closeModal();
         renderAll();
@@ -2807,8 +3332,58 @@
 
     function renderGuideAndPermissions(container) {
       const role = getRole();
+      const currentSheetUrl = getSheetApiUrl();
+      const shareUrl = currentSheetUrl ? `${window.location.origin}${window.location.pathname}?sheet=${encodeURIComponent(currentSheetUrl)}` : '';
       container.innerHTML = `
         <div class="space-y-6">
+          <!-- Google Sheet Cloud Sync -->
+          <div class="bg-white rounded-2xl p-5 border border-indigo-200 shadow-xs space-y-4">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                  <i data-lucide="cloud" class="w-5 h-5 text-indigo-600"></i>
+                  Kết nối Google Sheet (Đồng bộ nhiều điện thoại & máy tính từ xa)
+                </h3>
+                <p class="text-xs text-slate-500 mt-0.5">Khi kết nối, mọi đơn hàng xuất từ điện thoại nhân viên sẽ tự ghi lên Google Sheet và khóa trùng Serial theo thời gian thực.</p>
+              </div>
+              <button id="forceCloudSyncBtn" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 inline-flex items-center gap-1.5">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Đồng bộ ngay
+              </button>
+            </div>
+
+            ${role.canAdmin ? `
+              <div class="space-y-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Link Web App Google Apps Script (https://script.google.com/macros/s/.../exec)</label>
+                  <div class="flex flex-col sm:flex-row gap-2">
+                    <input id="sheetApiUrlInput" type="url" value="${currentSheetUrl}" placeholder="Dán link Web App Google Apps Script vào đây..." class="flex-1 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    <button id="saveSheetUrlBtn" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shrink-0">Lưu & Kết nối</button>
+                  </div>
+                </div>
+
+                ${shareUrl ? `
+                  <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div class="text-emerald-900 truncate">
+                      <b>Link chia sẻ cho nhân viên (mở 1 lần tự nối Sheet):</b>
+                      <div class="font-mono text-[11px] text-emerald-700 truncate mt-0.5">${shareUrl}</div>
+                    </div>
+                    <button id="copyShareSheetLinkBtn" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 shrink-0">Copy link nhân viên</button>
+                  </div>
+                ` : ''}
+
+                <details class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
+                  <summary class="font-bold text-slate-800 cursor-pointer">Hướng dẫn lấy link Google Apps Script trong 2 phút (chỉ làm 1 lần)</summary>
+                  <ol class="list-decimal pl-5 space-y-1.5 text-slate-600 pt-2">
+                    <li>Mở file <b>Google Sheet quản lý bán hàng</b> của bạn → trên thanh menu chọn <b>Tiện ích mở rộng → Apps Script</b>.</li>
+                    <li>Xóa hết mã mẫu trong đó, bấm nút <button type="button" id="copyAppsScriptCodeBtn" class="px-2 py-0.5 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Copy mã Apps Script</button> rồi dán (<b>Ctrl+V</b>) vào và bấm biểu tượng <b>Lưu (💾)</b>.</li>
+                    <li>Bấm <b>Triển khai (Deploy) → Tùy chọn triển khai mới (New deployment)</b> → chọn loại <b>Ứng dụng web (Web app)</b>.</li>
+                    <li>Ở mục <i>Người có quyền truy cập (Who has access)</i> chọn <b>Bất kỳ ai (Anyone)</b> → bấm <b>Triển khai</b> → cấp quyền cho tài khoản Google của bạn → Copy đường link kết thúc bằng <code>/exec</code> dán vào ô phía trên.</li>
+                  </ol>
+                </details>
+              </div>
+            ` : `<div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">Trạng thái đồng bộ: <b>${currentSheetUrl ? 'Đã kết nối Google Sheet từ xa' : 'Chưa kết nối (đang chạy cục bộ trên máy)'}</b>. Liên hệ Chủ cửa hàng (Admin) để cấu hình link đồng bộ.</div>`}
+          </div>
+
           <!-- PIN Management -->
           <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
             <div class="flex items-center justify-between flex-wrap gap-2">
@@ -3000,6 +3575,31 @@
         };
       }
 
+      document.getElementById('forceCloudSyncBtn').onclick = () => pullFromCloud(false);
+      const saveUrlBtn = document.getElementById('saveSheetUrlBtn');
+      if (saveUrlBtn) {
+        saveUrlBtn.onclick = async () => {
+          const u = document.getElementById('sheetApiUrlInput').value.trim();
+          setSheetApiUrl(u);
+          await saveState();
+          if (!u) { updateSyncIndicators(false); renderGuideAndPermissions(container); showToast('Đã ngắt kết nối Google Sheet.'); return; }
+          const res = await pullFromCloud(false);
+          renderGuideAndPermissions(container);
+          if (res.ok) showToast('Kết nối Google Sheet thành công!');
+        };
+      }
+      const copyShareBtn = document.getElementById('copyShareSheetLinkBtn');
+      if (copyShareBtn) {
+        copyShareBtn.onclick = () => {
+          navigator.clipboard?.writeText(shareUrl).then(() => showToast('Đã copy link! Gửi link này cho nhân viên mở trên điện thoại.'));
+        };
+      }
+      const copyGsBtn = document.getElementById('copyAppsScriptCodeBtn');
+      if (copyGsBtn) {
+        copyGsBtn.onclick = () => {
+          navigator.clipboard?.writeText(APPS_SCRIPT_CODE).then(() => showToast('Đã copy mã Google Apps Script!'));
+        };
+      }
       document.getElementById('openSwitchNowBtn').onclick = openSwitchRoleModal;
       const savePins = document.getElementById('savePinsBtn');
       if (savePins) {
@@ -3010,6 +3610,7 @@
             warehouse: document.getElementById('pinWarehouseInput').value.trim() || '2222'
           };
           addLog('Cài đặt bảo mật', 'Cập nhật mã PIN cho các cấp bậc Admin / Thu ngân / Thủ kho');
+          pushCloudEvent('pins', { pinCodes: state.pinCodes });
           saveState();
           showToast('Đã lưu mật khẩu mới cho các cấp bậc!');
         };
@@ -3043,11 +3644,29 @@
 
     window.addEventListener('DOMContentLoaded', async () => {
       lucide.createIcons();
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const sheetParam = params.get('sheet');
+        if (sheetParam && sheetParam.startsWith('https://script.google.com/')) {
+          localStorage.setItem(SHEET_URL_KEY, sheetParam.trim());
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      } catch (e) {}
       state = await loadState();
+      if (getSheetApiUrl()) setSheetApiUrl(getSheetApiUrl());
       document.getElementById('loadingScreen').classList.add('hidden');
       document.getElementById('app').classList.remove('hidden');
       initShellListeners();
+      const dSyncBtn = document.getElementById('desktopSyncBtn');
+      const mSyncBtn = document.getElementById('mobileSyncBtn');
+      if (dSyncBtn) dSyncBtn.onclick = () => pullFromCloud(false);
+      if (mSyncBtn) mSyncBtn.onclick = () => pullFromCloud(false);
       renderAll();
+      updateSyncIndicators(false);
+      if (getSheetApiUrl()) {
+        pullFromCloud(true);
+        setInterval(() => { if (getSheetApiUrl()) pullFromCloud(true); }, 30000);
+      }
     });
   </script>
 </body>
