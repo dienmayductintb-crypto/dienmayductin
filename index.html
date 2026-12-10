@@ -855,18 +855,39 @@ function jsonOut(obj) {
     const nowDateStr = () => new Date().toISOString().slice(0, 10);
     const nowTimeStr = () => new Date().toTimeString().slice(0, 5);
 
+    let sharedAudioCtx = null;
+    function unlockAudio() {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        if (!sharedAudioCtx) sharedAudioCtx = new AC();
+        if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume().catch(() => {});
+        const buf = sharedAudioCtx.createBuffer(1, 1, 22050);
+        const src = sharedAudioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(sharedAudioCtx.destination);
+        src.start(0);
+      } catch (e) {}
+    }
     function playBeep(ok = true) {
       try {
-        const ctx = new (window.AudioContext || window.webkitAudioContext)();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        if (!sharedAudioCtx) sharedAudioCtx = new AC();
+        if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume().catch(() => {});
+        const now = sharedAudioCtx.currentTime;
+        const osc = sharedAudioCtx.createOscillator();
+        const gain = sharedAudioCtx.createGain();
         osc.type = ok ? 'sine' : 'sawtooth';
-        osc.frequency.value = ok ? 1046 : 260;
-        gain.gain.value = 0.08;
+        osc.frequency.setValueAtTime(ok ? 980 : 240, now);
+        if (ok) osc.frequency.setValueAtTime(1320, now + 0.07);
+        gain.gain.setValueAtTime(0.24, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + (ok ? 0.18 : 0.28));
         osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        setTimeout(() => { osc.stop(); ctx.close(); }, ok ? 90 : 180);
+        gain.connect(sharedAudioCtx.destination);
+        osc.start(now);
+        osc.stop(now + (ok ? 0.19 : 0.29));
+        if (navigator.vibrate) navigator.vibrate(ok ? 70 : [80, 50, 80]);
       } catch (e) {}
     }
 
@@ -938,7 +959,7 @@ function jsonOut(obj) {
       return errs.reduce((a, b) => a + b, 0) / errs.length;
     }
 
-    function runQuaggaOnDataUrl(dataUrl, patchSize = 'medium', halfSample = false) {
+    function runQuaggaOnDataUrl(dataUrl, patchSize = 'medium', halfSample = false, strict = true) {
       return new Promise((resolve) => {
         if (typeof Quagga === 'undefined') { resolve(''); return; }
         Quagga.decodeSingle({
@@ -947,23 +968,26 @@ function jsonOut(obj) {
           locate: true,
           locator: { patchSize, halfSample },
           decoder: {
-            readers: ['code_128_reader', 'code_93_reader', 'code_39_reader', 'ean_reader', 'ean_8_reader', 'upc_reader', 'i2of5_reader', 'codabar_reader']
+            readers: ['code_128_reader', 'code_93_reader', 'code_39_reader', 'ean_reader', 'upc_reader']
           }
         }, (res) => {
-          const code = res && res.codeResult && res.codeResult.code;
-          if (code && quaggaAvgError(res) < 0.24) resolve(String(code).trim());
+          const code = res && res.codeResult && res.codeResult.code ? String(res.codeResult.code).trim() : '';
+          const maxErr = strict ? 0.13 : 0.18;
+          if (code && code.length >= 4 && quaggaAvgError(res) < maxErr) resolve(code);
           else resolve('');
         });
       });
     }
 
     async function decodeCanvasFast(canvas, allowQuagga = true) {
-      // 1. Native BarcodeDetector (fastest when supported)
+      // 1. Native BarcodeDetector (highest accuracy, hardware accelerated)
       if (typeof BarcodeDetector !== 'undefined') {
         try {
-          const detector = new BarcodeDetector({ formats: ['code_128', 'code_93', 'code_39', 'qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'codabar'] });
+          const detector = new BarcodeDetector({ formats: ['code_128', 'code_93', 'code_39', 'qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf'] });
           const found = await detector.detect(canvas);
-          if (found && found.length > 0 && found[0].rawValue) return String(found[0].rawValue).trim();
+          if (found && found.length > 0 && found[0].rawValue) {
+            return { code: String(found[0].rawValue).trim(), trusted: true };
+          }
         } catch (_) {}
       }
       // 2. jsQR for QR codes
@@ -972,16 +996,16 @@ function jsonOut(obj) {
           const ctx = canvas.getContext('2d', { willReadFrequently: true });
           const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
           const qr = jsQR(imgData.data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' });
-          if (qr && qr.data) return String(qr.data).trim();
+          if (qr && qr.data) return { code: String(qr.data).trim(), trusted: true };
         } catch (_) {}
       }
-      // 3. Quagga2 for 1D barcodes (Code 128, Code 93, Code 39, EAN, UPC, ITF)
+      // 3. Quagga2 for 1D barcodes (requires consensus in live mode)
       if (allowQuagga && typeof Quagga !== 'undefined') {
         const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-        const q1 = await runQuaggaOnDataUrl(dataUrl, 'medium', false);
-        if (q1) return q1;
+        const q1 = await runQuaggaOnDataUrl(dataUrl, 'medium', false, true);
+        if (q1) return { code: q1, trusted: false };
       }
-      return '';
+      return null;
     }
 
     async function decodeBarcodeFromFile(file) {
@@ -1009,24 +1033,24 @@ function jsonOut(obj) {
 
       // Pass 1: Full image scaled to max 1400px
       const fullC = makeCanvas(0, 0, w, h, Math.min(1400, w));
-      let code = await decodeCanvasFast(fullC, true);
-      if (code) return code;
+      let res = await decodeCanvasFast(fullC, true);
+      if (res && res.code) return res.code;
 
-      // Pass 2: Center crop (where user aims the barcode) with large patchSize
+      // Pass 2: Center crop (where user aims the barcode)
       const cw = Math.round(w * 0.8), ch = Math.round(h * 0.5);
       const cx = Math.round((w - cw) / 2), cy = Math.round((h - ch) / 2);
       const cropC = makeCanvas(cx, cy, cw, ch, Math.min(1200, cw));
-      code = await decodeCanvasFast(cropC, false);
-      if (code) return code;
-      code = await runQuaggaOnDataUrl(cropC.toDataURL('image/jpeg', 0.95), 'large', false);
-      if (code) return code;
-      code = await runQuaggaOnDataUrl(cropC.toDataURL('image/jpeg', 0.95), 'medium', true);
-      if (code) return code;
+      res = await decodeCanvasFast(cropC, false);
+      if (res && res.code) return res.code;
+      let qCode = await runQuaggaOnDataUrl(cropC.toDataURL('image/jpeg', 0.95), 'large', false, false);
+      if (qCode) return qCode;
+      qCode = await runQuaggaOnDataUrl(cropC.toDataURL('image/jpeg', 0.95), 'medium', true, false);
+      if (qCode) return qCode;
 
-      // Pass 3: 90-degree rotated center crop (if photo was taken sideways)
+      // Pass 3: 90-degree rotated center crop
       const rotC = makeCanvas(cx, cy, cw, ch, Math.min(1100, cw), 90);
-      code = await runQuaggaOnDataUrl(rotC.toDataURL('image/jpeg', 0.95), 'medium', false);
-      if (code) return code;
+      qCode = await runQuaggaOnDataUrl(rotC.toDataURL('image/jpeg', 0.95), 'medium', false, false);
+      if (qCode) return qCode;
 
       // Pass 4: Html5Qrcode fallback
       if (typeof Html5Qrcode !== 'undefined') {
@@ -1046,23 +1070,42 @@ function jsonOut(obj) {
       return '';
     }
 
-    // Reusable High-Speed HD Camera Barcode Scanner Modal (Quagga2 1D + jsQR 2D + BarcodeDetector + Photo Fallback)
+    // Reusable High-Accuracy Camera Barcode Scanner Modal with Beep + Verify/Confirm Step
     function openCameraScannerModal({ title = 'Quét mã vạch Serial bằng Camera', onScan, closeOnScan = false }) {
+      unlockAudio();
       const inIframe = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
       openModal({
         title,
         maxWidth: 'max-w-md',
         bodyHtml: `
           <div class="space-y-3">
-            <p class="text-xs text-slate-500">Đưa mã vạch (Code 128, 93, 39, EAN) hoặc QR vào <b>khung đỏ</b> ở giữa để quét nhanh, hoặc bấm <b>Chụp ảnh quét mã</b>.</p>
-            <div id="qrReaderBox" class="relative w-full rounded-xl overflow-hidden bg-slate-950 min-h-[240px] flex items-center justify-center">
-              <video id="camLiveVideo" autoplay playsinline muted class="w-full max-h-[300px] object-cover"></video>
+            <p class="text-xs text-slate-500">Đưa mã vạch vào <b>khung đỏ</b>. Khi quét xong sẽ có <b>tiếng bíp</b> và hiện mã để bạn kiểm tra <b>Đúng / Sai</b> trước khi lưu.</p>
+            <div id="qrReaderBox" class="relative w-full rounded-xl overflow-hidden bg-slate-950 min-h-[230px] flex items-center justify-center">
+              <video id="camLiveVideo" autoplay playsinline muted class="w-full max-h-[290px] object-cover"></video>
               <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div class="w-[84%] h-[46%] border-2 border-rose-500 rounded-xl shadow-[0_0_0_9999px_rgba(0,0,0,0.42)] relative">
+                <div class="w-[84%] h-[46%] border-2 border-rose-500 rounded-xl shadow-[0_0_0_9999px_rgba(0,0,0,0.45)] relative">
                   <div class="absolute left-2 right-2 top-1/2 -translate-y-1/2 h-0.5 bg-rose-500/80 animate-pulse"></div>
                 </div>
               </div>
             </div>
+
+            <!-- Khung xác nhận mã vừa quét được (Đúng -> Tiếp tục / Sai -> Xóa & Quét lại) -->
+            <div id="scanConfirmCard" class="hidden p-3.5 rounded-xl bg-emerald-50 border-2 border-emerald-400 space-y-2.5 shadow-sm">
+              <div class="flex items-center justify-between text-xs text-emerald-800 font-semibold">
+                <span>✓ Đã quét được mã (kiểm tra lại):</span>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900">Tạm dừng quét</span>
+              </div>
+              <div id="scanConfirmCode" class="text-center text-lg font-mono font-extrabold text-slate-900 bg-white border border-emerald-200 rounded-xl py-2 px-3 break-all"></div>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" id="scanRejectBtn" class="py-2.5 px-3 rounded-xl bg-rose-100 text-rose-700 border border-rose-300 text-xs font-bold hover:bg-rose-200">
+                  ✕ Sai — Xóa & Quét lại
+                </button>
+                <button type="button" id="scanAcceptBtn" class="py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 shadow-xs">
+                  ✓ Đúng — Tiếp tục
+                </button>
+              </div>
+            </div>
+
             <div id="camToolsRow" class="hidden flex items-center justify-between gap-2 text-xs">
               <div id="camZoomWrap" class="hidden flex-1 flex items-center gap-2">
                 <span class="text-slate-500 shrink-0">Zoom:</span>
@@ -1071,9 +1114,7 @@ function jsonOut(obj) {
               <button type="button" id="camTorchBtn" class="hidden px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 font-semibold hover:bg-amber-200 shrink-0">Bật đèn Flash</button>
             </div>
             <div id="qrScanStatus" class="text-xs text-center text-indigo-600 font-semibold px-2">Đang mở camera HD...</div>
-            <div id="qrScanLastBadge" class="hidden text-center">
-              <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-mono font-bold"></span>
-            </div>
+
             <div class="pt-1 border-t border-slate-100 space-y-2">
               <label for="qrFileCaptureInput" class="w-full py-2.5 px-4 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 cursor-pointer flex items-center justify-center gap-2 shadow-xs">
                 <i data-lucide="camera" class="w-4 h-4"></i> Chụp ảnh / Chọn ảnh mã vạch
@@ -1089,70 +1130,105 @@ function jsonOut(obj) {
         footerHtml: `<button id="closeScannerBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">Đóng Camera</button>`
       });
       lucide.createIcons({ nodes: [document.getElementById('modalBox')] });
-      document.getElementById('closeScannerBtn').onclick = closeModal;
 
-      let lastCode = '';
-      let lastTime = 0;
       let modalAlive = true;
-      const origClose = document.getElementById('closeScannerBtn').onclick;
-      document.getElementById('closeScannerBtn').onclick = () => { modalAlive = false; origClose(); };
+      let scanPaused = false;
+      let pendingCode = '';
+      let consensusHits = [];
 
-      const handleDecoded = (code) => {
+      const closeBtn = document.getElementById('closeScannerBtn');
+      closeBtn.onclick = () => { modalAlive = false; closeModal(); };
+
+      const confirmCard = document.getElementById('scanConfirmCard');
+      const confirmCodeEl = document.getElementById('scanConfirmCode');
+      const stEl = document.getElementById('qrScanStatus');
+
+      const presentForConfirmation = (code) => {
         const clean = String(code || '').trim();
-        if (!clean) return;
-        const now = Date.now();
-        if (clean === lastCode && now - lastTime < 1600) return;
-        lastCode = clean;
-        lastTime = now;
+        if (!clean || scanPaused) return;
+        scanPaused = true;
+        pendingCode = clean;
+        consensusHits = [];
         playBeep(true);
-        const st = document.getElementById('qrScanStatus');
-        if (st) {
-          st.className = 'text-xs text-center text-emerald-600 font-semibold px-2';
-          st.textContent = `Đã nhận mã: ${clean}`;
+        confirmCodeEl.textContent = clean;
+        confirmCard.classList.remove('hidden');
+        if (stEl) {
+          stEl.className = 'text-xs text-center text-emerald-600 font-semibold px-2';
+          stEl.textContent = 'Hãy kiểm tra mã ở khung xanh bên trên: bấm Đúng để lưu, hoặc Sai để quét lại.';
         }
-        const badgeWrap = document.getElementById('qrScanLastBadge');
-        if (badgeWrap) {
-          badgeWrap.classList.remove('hidden');
-          badgeWrap.querySelector('span').textContent = `✓ ${clean}`;
+      };
+
+      const resumeScanning = () => {
+        pendingCode = '';
+        consensusHits = [];
+        scanPaused = false;
+        confirmCard.classList.add('hidden');
+        if (stEl && activeMediaStream) {
+          stEl.className = 'text-xs text-center text-indigo-600 font-semibold px-2';
+          stEl.textContent = 'Camera HD sẵn sàng — đưa mã vạch tiếp theo vào khung đỏ';
         }
-        onScan(clean);
-        if (closeOnScan) { modalAlive = false; closeModal(); }
+      };
+
+      document.getElementById('scanAcceptBtn').onclick = () => {
+        unlockAudio();
+        const code = pendingCode;
+        if (!code) return;
+        onScan(code);
+        if (closeOnScan) {
+          modalAlive = false;
+          closeModal();
+        } else {
+          resumeScanning();
+        }
+      };
+
+      document.getElementById('scanRejectBtn').onclick = () => {
+        unlockAudio();
+        playBeep(false);
+        resumeScanning();
       };
 
       const manualInp = document.getElementById('qrManualQuickInput');
       const submitManual = () => {
-        if (!manualInp.value.trim()) return;
-        handleDecoded(manualInp.value);
+        unlockAudio();
+        const val = manualInp.value.trim();
+        if (!val) return;
+        onScan(val);
         manualInp.value = '';
+        if (closeOnScan) { modalAlive = false; closeModal(); }
       };
       document.getElementById('qrManualQuickBtn').onclick = submitManual;
       manualInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitManual(); } });
 
-      // Photo capture / image scan (multi-engine Quagga2 + jsQR + BarcodeDetector)
+      // Photo capture / image scan -> goes to confirmation card
       const fileInput = document.getElementById('qrFileCaptureInput');
       fileInput.addEventListener('change', async (e) => {
+        unlockAudio();
         const file = e.target.files?.[0];
         if (!file) return;
-        const st = document.getElementById('qrScanStatus');
-        if (st) {
-          st.className = 'text-xs text-center text-indigo-600 font-semibold px-2';
-          st.textContent = 'Đang giải mã mã vạch từ ảnh...';
+        if (stEl) {
+          stEl.className = 'text-xs text-center text-indigo-600 font-semibold px-2';
+          stEl.textContent = 'Đang giải mã mã vạch từ ảnh...';
         }
         try {
           const decoded = await decodeBarcodeFromFile(file);
-          if (decoded) handleDecoded(decoded);
-          else throw new Error('Not found');
+          if (decoded) {
+            scanPaused = false;
+            presentForConfirmation(decoded);
+          } else {
+            throw new Error('Not found');
+          }
         } catch (err) {
           playBeep(false);
-          if (st) {
-            st.className = 'text-xs text-center text-rose-600 font-semibold px-2';
-            st.textContent = 'Không đọc được mã vạch trong ảnh. Hãy đưa mã vào giữa ảnh, đủ sáng và rõ nét.';
+          if (stEl) {
+            stEl.className = 'text-xs text-center text-rose-600 font-semibold px-2';
+            stEl.textContent = 'Không đọc được mã vạch trong ảnh. Hãy đưa mã vào giữa ảnh, đủ sáng và rõ nét.';
           }
         }
         fileInput.value = '';
       });
 
-      // Start HD Live Camera + Fast Cropped Multi-Engine Frame Loop
+      // Start HD Live Camera + Strict Consensus Loop (prevents chaotic false reads)
       const video = document.getElementById('camLiveVideo');
       const offCanvas = document.createElement('canvas');
       const startLiveCamera = async () => {
@@ -1195,20 +1271,19 @@ function jsonOut(obj) {
           }
         }
 
-        const st = document.getElementById('qrScanStatus');
-        if (st) {
-          st.className = 'text-xs text-center text-emerald-600 font-semibold px-2';
-          st.textContent = 'Camera HD sẵn sàng — đưa mã vạch vào khung đỏ';
+        if (stEl) {
+          stEl.className = 'text-xs text-center text-emerald-600 font-semibold px-2';
+          stEl.textContent = 'Camera HD sẵn sàng — đưa mã vạch vào khung đỏ';
         }
 
         let frameBusy = false;
         const scanTick = async () => {
           if (!modalAlive || !activeMediaStream) return;
-          if (!frameBusy && video.readyState >= 2 && video.videoWidth > 0) {
+          if (!scanPaused && !frameBusy && video.readyState >= 2 && video.videoWidth > 0) {
             frameBusy = true;
             try {
               const vw = video.videoWidth, vh = video.videoHeight;
-              const cw = Math.round(vw * 0.84), ch = Math.round(vh * 0.48);
+              const cw = Math.round(vw * 0.84), ch = Math.round(vh * 0.46);
               const sx = Math.round((vw - cw) / 2), sy = Math.round((vh - ch) / 2);
               const outW = Math.min(1100, cw);
               const outH = Math.round(ch * (outW / cw));
@@ -1216,8 +1291,20 @@ function jsonOut(obj) {
               offCanvas.height = outH;
               const ctx = offCanvas.getContext('2d', { willReadFrequently: true });
               ctx.drawImage(video, sx, sy, cw, ch, 0, 0, outW, outH);
-              const decoded = await decodeCanvasFast(offCanvas, true);
-              if (decoded) handleDecoded(decoded);
+              const res = await decodeCanvasFast(offCanvas, true);
+              if (res && res.code) {
+                if (res.trusted) {
+                  presentForConfirmation(res.code);
+                } else {
+                  const now = Date.now();
+                  consensusHits = consensusHits.filter(h => now - h.t < 1400);
+                  consensusHits.push({ code: res.code, t: now });
+                  const sameCount = consensusHits.filter(h => h.code === res.code).length;
+                  if (sameCount >= 3) {
+                    presentForConfirmation(res.code);
+                  }
+                }
+              }
             } catch (_) {}
             frameBusy = false;
           }
@@ -1227,10 +1314,9 @@ function jsonOut(obj) {
       };
 
       startLiveCamera().catch(() => {
-        const st = document.getElementById('qrScanStatus');
-        if (st) {
-          st.className = 'text-xs text-center text-amber-700 font-semibold px-2';
-          st.textContent = inIframe
+        if (stEl) {
+          stEl.className = 'text-xs text-center text-amber-700 font-semibold px-2';
+          stEl.textContent = inIframe
             ? 'Trang nhúng đang chặn Camera trực tiếp. Hãy bấm "Chụp ảnh / Chọn ảnh mã vạch" bên dưới!'
             : 'Không mở được Camera trực tiếp (kiểm tra quyền Camera). Hãy bấm "Chụp ảnh / Chọn ảnh mã vạch" bên dưới.';
         }
