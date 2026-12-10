@@ -296,6 +296,32 @@
       if (!k) return null;
       return state.products.find(pr => String(pr.sku || '').trim().toLowerCase() === k) || null;
     }
+    function findExistingNameProduct(name, excludeId = '') {
+      const n = normVN(name).replace(/\s+/g, ' ').trim();
+      if (!n) return null;
+      return state.products.find(pr => pr.id !== excludeId && normVN(pr.name).replace(/\s+/g, ' ').trim() === n) || null;
+    }
+    function syncProductNameAcrossRecords(prodId, sku, newName) {
+      if (!newName) return;
+      (state.orders || []).forEach(o => {
+        (o.items || []).forEach(it => {
+          if (it.productId === prodId || (sku && it.sku === sku)) it.name = newName;
+        });
+      });
+      (state.imports || []).forEach(imp => {
+        (imp.items || []).forEach(it => {
+          if (it.productId === prodId || (sku && it.sku === sku)) it.name = newName;
+        });
+        (imp.returns || []).forEach(r => {
+          (r.items || []).forEach(it => {
+            if (it.productId === prodId || (sku && it.sku === sku)) it.name = newName;
+          });
+        });
+      });
+      (impDraftItems || []).forEach(it => {
+        if (it.productId === prodId || (sku && it.sku === sku)) it.name = newName;
+      });
+    }
     let orderFilter = 'all';
     let orderSearch = '';
     let orderPage = 1;
@@ -463,7 +489,14 @@
         }
       } else if (ev.type === 'price' && p.productId) {
         const prod = state.products.find(x => x.id === p.productId || x.sku === p.sku);
-        if (prod) { prod.costPrice = p.costPrice; prod.sellPrice = p.sellPrice; }
+        if (prod) {
+          if (p.name && p.name !== prod.name) {
+            prod.name = p.name;
+            syncProductNameAcrossRecords(prod.id, prod.sku, p.name);
+          }
+          prod.costPrice = p.costPrice;
+          prod.sellPrice = p.sellPrice;
+        }
       } else if (ev.type === 'debt' && p.orderId) {
         const ord = state.orders.find(o => o.id === p.orderId);
         if (ord) ord.paidAmount = Math.min(ord.total, p.paidAmount);
@@ -486,6 +519,44 @@
         state.loyaltyConfig = p.loyaltyConfig;
       } else if (ev.type === 'pins' && p.pinCodes) {
         state.pinCodes = p.pinCodes;
+      } else if (ev.type === 'edit_order' && p.orderId && p.updatedOrder) {
+        const idx = state.orders.findIndex(o => o.id === p.orderId);
+        if (idx >= 0) {
+          const oldOrd = state.orders[idx];
+          const uo = p.updatedOrder;
+          // Return removed serials back to stock
+          (p.serialsReturned || []).forEach(ret => {
+            const prod = state.products.find(x => x.id === ret.productId || x.sku === ret.sku);
+            if (prod && prod.hasSerial) {
+              if (!(prod.serials || []).some(s => s.code.toLowerCase() === String(ret.code).toLowerCase())) {
+                prod.serials.push({ code: ret.code, status: 'in_stock', importDate: nowDateStr(), orderId: null, soldDate: null, customerId: null });
+              }
+            }
+          });
+          // Remove newly taken serials from stock
+          (p.serialsTaken || []).forEach(tk => {
+            const prod = state.products.find(x => x.id === tk.productId || x.sku === tk.sku);
+            if (prod && prod.hasSerial) {
+              prod.serials = (prod.serials || []).filter(s => s.code.toLowerCase() !== String(tk.code).toLowerCase());
+            }
+          });
+          // Adjust non-serial stock deltas
+          (p.stockDeltas || []).forEach(sd => {
+            const prod = state.products.find(x => x.id === sd.productId || x.sku === sd.sku);
+            if (prod && !prod.hasSerial) {
+              prod.stock = Math.max(0, (Number(prod.stock) || 0) + Number(sd.delta || 0));
+            }
+          });
+          // Adjust customer stats
+          const cust = state.customers.find(c => c.id === uo.customerId);
+          if (cust) {
+            const diff = (Number(uo.total) || 0) - (Number(oldOrd.total) || 0);
+            cust.totalSpent = Math.max(0, (Number(cust.totalSpent) || 0) + diff);
+            cust.points = Math.max(0, (Number(cust.points) || 0) + (calcEarnedPoints(uo.total) - calcEarnedPoints(oldOrd.total)));
+            cust.tier = calcCustomerTier(cust.totalSpent);
+          }
+          state.orders[idx] = uo;
+        }
       } else if (ev.type === 'supplier_return' && p.returnRec) {
         const ret = p.returnRec;
         const imp = state.imports.find(i => i.id === p.impId);
@@ -637,6 +708,26 @@ function doPost(e) {
         soldSh.getRange(soldSh.getLastRow() + 1, 1, newSoldRows.length, 4).setValues(newSoldRows);
       }
       appendOrderToMainSheet(ss, order);
+    } else if (body.type === 'edit_order' && body.payload) {
+      var retSns = body.payload.serialsReturned || [];
+      if (retSns.length > 0) {
+        var retMap = {};
+        for (var k = 0; k < retSns.length; k++) retMap[String(retSns[k].code || '').toUpperCase()] = true;
+        var lr = soldSh.getLastRow();
+        if (lr > 1) {
+          var vals = soldSh.getRange(2, 1, lr - 1, 1).getValues();
+          for (var r = vals.length - 1; r >= 0; r--) {
+            if (retMap[String(vals[r][0] || '').toUpperCase()]) soldSh.deleteRow(r + 2);
+          }
+        }
+      }
+      var tkSns = body.payload.serialsTaken || [];
+      if (tkSns.length > 0 && body.payload.updatedOrder) {
+        var uo = body.payload.updatedOrder;
+        var tkRows = [];
+        for (var m = 0; m < tkSns.length; m++) tkRows.push([tkSns[m].code, uo.id, uo.date, body.staff || '']);
+        soldSh.getRange(soldSh.getLastRow() + 1, 1, tkRows.length, 4).setValues(tkRows);
+      }
     }
 
     var seq = logSh.getLastRow();
@@ -2232,6 +2323,7 @@ function jsonOut(obj) {
           </div>
         `,
         footerHtml: `
+          ${getRole().canAdmin ? `<button id="invEditOrderBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 mr-auto">Sửa / Đổi trả</button>` : ''}
           <button id="closeInvBtn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-200/70">Đóng</button>
           <button id="printInvBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700 inline-flex items-center gap-2">
             <i data-lucide="printer" class="w-4 h-4"></i> In hóa đơn
@@ -2240,6 +2332,8 @@ function jsonOut(obj) {
       });
       document.getElementById('closeInvBtn').onclick = closeModal;
       document.getElementById('printInvBtn').onclick = () => window.print();
+      const invEditBtn = document.getElementById('invEditOrderBtn');
+      if (invEditBtn) invEditBtn.onclick = () => { closeModal(); openEditOrderModal(order.id); };
     }
 
     function renderInventory(container) {
@@ -2342,7 +2436,7 @@ function jsonOut(obj) {
                       </td>
                       <td class="px-4 py-3 text-right">
                         <div class="inline-flex items-center gap-1.5">
-                          ${role.canAdmin ? `<button data-pid="${p.id}" class="edit-price-btn text-xs font-semibold text-amber-700 hover:text-amber-900 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100">Sửa giá</button>` : ''}
+                          ${role.canAdmin ? `<button data-pid="${p.id}" class="edit-price-btn text-xs font-semibold text-amber-700 hover:text-amber-900 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100">Sửa SP</button>` : ''}
                           ${p.hasSerial
                             ? `<button data-pid="${p.id}" class="view-serials-btn text-xs font-semibold text-indigo-600 hover:text-indigo-800 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100">Serial (${p.serials.length})</button>`
                             : `<span class="text-xs text-slate-400">Theo SL</span>`
@@ -2432,11 +2526,17 @@ function jsonOut(obj) {
           const p = state.products.find(x => x.id === b.dataset.pid);
           if (!p) return;
           openModal({
-            title: `Cập nhật giá — ${p.name}`,
+            title: `Chỉnh sửa sản phẩm — ${p.sku}`,
             maxWidth: 'max-w-md',
+            closeOnBackdrop: false,
+            hideCloseBtn: true,
             bodyHtml: `
               <div class="space-y-3 text-sm">
                 <div class="text-xs text-slate-500">Mã SP: <b class="font-mono text-slate-800">${p.sku}</b></div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Tên sản phẩm</label>
+                  <input id="editProdNameInput" type="text" value="${String(p.name || '').replace(/"/g, '&quot;')}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Giá nhập (VNĐ)</label>
                   <input id="editCostPriceInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(p.costPrice || 0)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
@@ -2449,17 +2549,28 @@ function jsonOut(obj) {
             `,
             footerHtml: `
               <button id="cancelEditPriceBtn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-200/70">Hủy</button>
-              <button id="saveEditPriceBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Lưu giá mới</button>
+              <button id="saveEditPriceBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Lưu thay đổi</button>
             `
           });
           document.getElementById('cancelEditPriceBtn').onclick = closeModal;
           document.getElementById('saveEditPriceBtn').onclick = () => {
+            const newName = document.getElementById('editProdNameInput').value.trim();
+            if (!newName) { showToast('Tên sản phẩm không được để trống!', 'warning'); return; }
+            const dupNameProd = findExistingNameProduct(newName, p.id);
+            if (dupNameProd) {
+              playBeep(false);
+              showToast(`Tên sản phẩm "${newName}" đã tồn tại (${dupNameProd.sku})! Không được đặt trùng tên SP đã có.`, 'error');
+              return;
+            }
             const newCost = Math.max(0, parseMoneyVal(document.getElementById('editCostPriceInput').value));
             const newSell = Math.max(0, parseMoneyVal(document.getElementById('editSellPriceInput').value));
+            const nameChanged = newName !== p.name;
+            p.name = newName;
             p.costPrice = newCost;
             p.sellPrice = newSell;
-            addLog('Cập nhật giá', `${p.name} (${p.sku}): Giá nhập ${fmtVND(newCost)} · Giá bán ${fmtVND(newSell)}`);
-            pushCloudEvent('price', { productId: p.id, sku: p.sku, costPrice: newCost, sellPrice: newSell });
+            if (nameChanged) syncProductNameAcrossRecords(p.id, p.sku, newName);
+            addLog('Sửa sản phẩm', `${p.name} (${p.sku}): Giá nhập ${fmtVND(newCost)} · Giá bán ${fmtVND(newSell)}`);
+            pushCloudEvent('price', { productId: p.id, sku: p.sku, name: newName, costPrice: newCost, sellPrice: newSell });
             saveState();
             closeModal();
             renderInventoryProducts(el);
@@ -3588,6 +3699,12 @@ function jsonOut(obj) {
         const warrantyMonths = Number(document.getElementById('newProdBh').value) || 12;
         const minStock = Number(document.getElementById('newProdMin').value) || 2;
         if (!name) { showToast('Vui lòng nhập tên sản phẩm!', 'warning'); return; }
+        const dupNameNew = findExistingNameProduct(name);
+        if (dupNameNew) {
+          playBeep(false);
+          showToast(`Tên sản phẩm "${name}" đã tồn tại (${dupNameNew.sku})! Không được trùng tên sản phẩm.`, 'error');
+          return;
+        }
         const dupSkuProd = findExistingSkuProduct(sku);
         if (dupSkuProd) {
           playBeep(false);
@@ -3636,6 +3753,347 @@ function jsonOut(obj) {
         renderAll();
         showToast(`Đã thêm sản phẩm ${name}!`);
       };
+    }
+
+    function openEditOrderModal(orderId) {
+      if (!getRole().canAdmin) { showToast('Chỉ Admin mới có quyền sửa/đổi trả đơn hàng!', 'error'); return; }
+      const order = state.orders.find(o => o.id === orderId);
+      if (!order) return;
+
+      const oldTotal = Number(order.total) || 0;
+      const origItems = (order.items || []).map(it => ({ ...it, serials: [...(it.serials || [])] }));
+      let draftItems = (order.items || []).map(it => ({ ...it, serials: [...(it.serials || [])] }));
+      let editDate = order.date || nowDateStr();
+      let editNote = order.note || '';
+      let editDiscount = Number(order.discount) || 0;
+      let editPaid = Number(order.paidAmount) || 0;
+
+      const calcTotals = () => {
+        const sub = draftItems.reduce((s, it) => s + (Number(it.unitPrice) || 0) * (Number(it.qty) || 0), 0);
+        const disc = Math.min(sub, Math.max(0, editDiscount));
+        const tot = sub - disc;
+        return { sub, disc, tot, diff: tot - oldTotal };
+      };
+
+      const renderEditBody = () => {
+        const { sub, tot, diff } = calcTotals();
+        const usedSerialSet = new Set();
+        draftItems.forEach(it => (it.serials || []).forEach(s => usedSerialSet.add(String(s).toLowerCase())));
+
+        const itemsHtml = draftItems.length === 0
+          ? '<div class="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs text-center font-semibold">Khách đã trả lại toàn bộ sản phẩm trong đơn. Bạn có thể chọn thêm sản phẩm đổi ở dưới hoặc lưu để hoàn trả toàn đơn.</div>'
+          : draftItems.map((it, idx) => {
+              const prod = state.products.find(x => x.id === it.productId || x.sku === it.sku);
+              const availSerials = prod && prod.hasSerial
+                ? (prod.serials || []).filter(s => s.status === 'in_stock' && !usedSerialSet.has(s.code.toLowerCase()))
+                : [];
+              // Also include originally sold serials of this order if removed during editing so Admin can re-pick them
+              const origSame = origItems.find(oi => oi.productId === it.productId || (oi.sku && oi.sku === it.sku));
+              const origFreeSerials = origSame ? (origSame.serials || []).filter(c => !usedSerialSet.has(c.toLowerCase())) : [];
+              const pickableSerials = [...new Set([...origFreeSerials, ...availSerials.map(s => s.code)])];
+
+              return `
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                  <div class="flex items-start justify-between gap-2">
+                    <div>
+                      <div class="font-bold text-slate-900">${it.name}</div>
+                      <div class="text-[11px] text-slate-500">SKU: ${it.sku || '-'} · ${it.hasSerial ? 'Có Serial' : 'Không Serial'}</div>
+                    </div>
+                    <button type="button" data-ed-rm-item="${idx}" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-semibold hover:bg-rose-100 shrink-0">Trả hàng (Xóa SP)</button>
+                  </div>
+                  <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 items-center">
+                    <div>
+                      <span class="text-[11px] text-slate-500 block">Đơn giá (VNĐ)</span>
+                      <input type="text" inputmode="numeric" data-ed-price="${idx}" value="${fmtMoneyInputVal(it.unitPrice)}" class="money-input w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold">
+                    </div>
+                    <div>
+                      <span class="text-[11px] text-slate-500 block">Số lượng</span>
+                      ${it.hasSerial
+                        ? `<span class="font-bold text-slate-800">${it.qty} (theo Serial)</span>`
+                        : `<input type="number" min="1" data-ed-qty="${idx}" value="${it.qty}" class="w-24 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold">`
+                      }
+                    </div>
+                    <div class="text-right">
+                      <span class="text-[11px] text-slate-500 block">Thành tiền</span>
+                      <span class="font-bold text-indigo-700">${fmtVND((Number(it.unitPrice) || 0) * (Number(it.qty) || 0))}</span>
+                    </div>
+                  </div>
+                  ${it.hasSerial ? `
+                    <div class="pt-2 border-t border-slate-200/80 space-y-1.5">
+                      <div class="text-[11px] font-semibold text-slate-600">Serial xuất trong đơn (bấm × để trả lại kho):</div>
+                      <div class="flex flex-wrap gap-1.5">
+                        ${(it.serials || []).map((sn, sIdx) => `
+                          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 font-mono font-semibold">
+                            ${sn}
+                            <button type="button" data-ed-rm-sn="${idx}:${sIdx}" class="text-rose-600 font-bold hover:text-rose-800" title="Trả Serial này về kho">×</button>
+                          </span>
+                        `).join('')}
+                      </div>
+                      <div class="flex flex-wrap gap-1.5 pt-1">
+                        <select data-ed-sel-sn="${idx}" class="flex-1 min-w-[160px] bg-white border border-indigo-200 rounded-lg px-2 py-1 text-xs font-mono">
+                          <option value="">+ Chọn Serial tồn kho để thay/thêm (${pickableSerials.length} mã)...</option>
+                          ${pickableSerials.map(c => `<option value="${c}">${c}</option>`).join('')}
+                        </select>
+                        <input type="text" data-ed-inp-sn="${idx}" placeholder="Hoặc gõ/bắn Serial + Enter" class="w-44 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono">
+                      </div>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('');
+
+        openModal({
+          title: `Admin Sửa / Đổi trả đơn — ${order.id}`,
+          maxWidth: 'max-w-2xl',
+          closeOnBackdrop: false,
+          hideCloseBtn: true,
+          bodyHtml: `
+            <div class="space-y-3 text-sm">
+              <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div class="font-bold text-indigo-950">Khách: ${order.customerName} ${order.phone ? `· ${order.phone}` : ''}</div>
+                  <div class="text-indigo-700">Tổng đơn cũ: <b>${fmtVND(oldTotal)}</b> → Tổng mới: <b id="edNewTotalLbl">${fmtVND(tot)}</b></div>
+                </div>
+                <div id="edDiffBadge" class="px-2.5 py-1 rounded-lg font-bold ${diff > 0 ? 'bg-amber-100 text-amber-800' : diff < 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-white text-slate-600'}">
+                  ${diff > 0 ? `Khách bù thêm: ${fmtVND(diff)}` : diff < 0 ? `Hoàn lại khách: ${fmtVND(Math.abs(diff))}` : 'Không đổi tiền'}
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div>
+                  <label class="block text-slate-500 mb-1">Ngày bán</label>
+                  <input id="edOrderDateInp" type="date" value="${editDate}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 font-semibold">
+                </div>
+                <div>
+                  <label class="block text-slate-500 mb-1">Ghi chú đơn hàng (lý do đổi/sửa...)</label>
+                  <input id="edOrderNoteInp" type="text" value="${editNote}" placeholder="VD: Đổi sang mã khác / Sửa Serial xuất nhầm..." class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+                </div>
+              </div>
+
+              <div class="space-y-2.5 max-h-64 overflow-y-auto pr-1">${itemsHtml}</div>
+
+              <!-- Đổi / Thêm sản phẩm khác vào đơn -->
+              <div class="relative p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
+                <label class="block text-xs font-bold text-emerald-900">+ Đổi / Thêm sản phẩm khác vào đơn</label>
+                <input id="edAddProdSearch" type="text" placeholder="Gõ tên hoặc mã SP cần đổi sang..." autocomplete="off" class="w-full text-xs bg-white border border-emerald-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                <div id="edAddProdSuggest" class="hidden absolute z-30 left-3 right-3 bg-white border border-slate-200 rounded-xl shadow-lg max-h-48 overflow-y-auto divide-y divide-slate-100 text-xs"></div>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2.5 text-xs pt-1 border-t border-slate-200">
+                <div>
+                  <label class="block text-slate-500 mb-1">Giảm giá (VNĐ)</label>
+                  <input id="edDiscountInp" type="text" inputmode="numeric" value="${fmtMoneyInputVal(editDiscount)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 font-semibold">
+                </div>
+                <div>
+                  <label class="block text-slate-500 mb-1">Khách đã thanh toán (VNĐ)</label>
+                  <input id="edPaidInp" type="text" inputmode="numeric" value="${fmtMoneyInputVal(editPaid)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 font-semibold">
+                </div>
+              </div>
+            </div>
+          `,
+          footerHtml: `
+            <button type="button" id="edCancelBtn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-200/70">Hủy</button>
+            <button type="button" id="edSaveBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Lưu điều chỉnh đơn hàng</button>
+          `
+        });
+
+        const mb = document.getElementById('modalBody');
+        document.getElementById('edOrderDateInp').addEventListener('change', (e) => { editDate = e.target.value; });
+        document.getElementById('edOrderNoteInp').addEventListener('input', (e) => { editNote = e.target.value; });
+        document.getElementById('edDiscountInp').addEventListener('change', (e) => { editDiscount = parseMoneyVal(e.target.value); renderEditBody(); });
+        document.getElementById('edPaidInp').addEventListener('change', (e) => { editPaid = parseMoneyVal(e.target.value); });
+
+        mb.querySelectorAll('[data-ed-rm-item]').forEach(b => {
+          b.onclick = () => { draftItems.splice(Number(b.getAttribute('data-ed-rm-item')), 1); renderEditBody(); };
+        });
+        mb.querySelectorAll('[data-ed-price]').forEach(inp => {
+          inp.addEventListener('change', () => {
+            const i = Number(inp.getAttribute('data-ed-price'));
+            draftItems[i].unitPrice = parseMoneyVal(inp.value);
+            renderEditBody();
+          });
+        });
+        mb.querySelectorAll('[data-ed-qty]').forEach(inp => {
+          inp.addEventListener('change', () => {
+            const i = Number(inp.getAttribute('data-ed-qty'));
+            draftItems[i].qty = Math.max(1, Number(inp.value) || 1);
+            renderEditBody();
+          });
+        });
+        mb.querySelectorAll('[data-ed-rm-sn]').forEach(b => {
+          b.onclick = () => {
+            const [iIdx, sIdx] = b.getAttribute('data-ed-rm-sn').split(':').map(Number);
+            draftItems[iIdx].serials.splice(sIdx, 1);
+            draftItems[iIdx].qty = draftItems[iIdx].serials.length;
+            renderEditBody();
+          };
+        });
+        const addSerialToDraftItem = (iIdx, code) => {
+          const c = String(code || '').trim();
+          if (!c) return;
+          const it = draftItems[iIdx];
+          if ((it.serials || []).some(s => s.toLowerCase() === c.toLowerCase())) {
+            showToast(`Serial ${c} đã có trong đơn!`, 'warning');
+            return;
+          }
+          const prod = state.products.find(x => x.id === it.productId || x.sku === it.sku);
+          const origSame = origItems.find(oi => oi.productId === it.productId || (oi.sku && oi.sku === it.sku));
+          const wasOrig = origSame && (origSame.serials || []).some(s => s.toLowerCase() === c.toLowerCase());
+          const inStockObj = prod ? (prod.serials || []).find(s => s.code.toLowerCase() === c.toLowerCase() && s.status === 'in_stock') : null;
+          if (!wasOrig && !inStockObj) {
+            playBeep(false);
+            showToast(`Serial ${c} không tồn tại trong kho của sản phẩm "${it.name}"!`, 'error');
+            return;
+          }
+          it.serials.push(inStockObj ? inStockObj.code : c);
+          it.qty = it.serials.length;
+          playBeep(true);
+          renderEditBody();
+        };
+        mb.querySelectorAll('[data-ed-sel-sn]').forEach(sel => {
+          sel.addEventListener('change', () => {
+            if (sel.value) addSerialToDraftItem(Number(sel.getAttribute('data-ed-sel-sn')), sel.value);
+          });
+        });
+        mb.querySelectorAll('[data-ed-inp-sn]').forEach(inp => {
+          inp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              addSerialToDraftItem(Number(inp.getAttribute('data-ed-inp-sn')), inp.value);
+            }
+          });
+        });
+
+        const addSearch = document.getElementById('edAddProdSearch');
+        const addSug = document.getElementById('edAddProdSuggest');
+        addSearch.addEventListener('input', (e) => {
+          const q = e.target.value.trim();
+          if (!q) { addSug.classList.add('hidden'); addSug.innerHTML = ''; return; }
+          const matches = state.products.filter(p => fuzzyMatch(`${p.name} ${p.sku}`, q)).slice(0, 12);
+          addSug.innerHTML = matches.length ? matches.map(p => {
+            const stk = p.hasSerial ? (p.serials || []).filter(s => s.status === 'in_stock').length : (Number(p.stock) || 0);
+            return `
+              <button type="button" data-ed-pick-prod="${p.id}" class="w-full text-left px-3 py-2 hover:bg-emerald-50 flex justify-between items-center gap-2">
+                <span class="truncate font-semibold text-slate-800">${p.sku} — ${p.name}</span>
+                <span class="text-slate-500 shrink-0">Tồn: ${stk} · ${fmtVND(p.sellPrice)}</span>
+              </button>
+            `;
+          }).join('') : '<div class="px-3 py-2 text-slate-400">Không tìm thấy sản phẩm.</div>';
+          addSug.classList.remove('hidden');
+          addSug.querySelectorAll('[data-ed-pick-prod]').forEach(b => {
+            b.onclick = () => {
+              const p = state.products.find(x => x.id === b.getAttribute('data-ed-pick-prod'));
+              if (!p) return;
+              draftItems.push({
+                productId: p.id,
+                sku: p.sku,
+                name: p.name,
+                hasSerial: p.hasSerial,
+                qty: p.hasSerial ? 0 : 1,
+                unitPrice: p.sellPrice || 0,
+                costPrice: p.costPrice || 0,
+                serials: [],
+                warrantyMonths: p.warrantyMonths || 12
+              });
+              renderEditBody();
+            };
+          });
+        });
+
+        document.getElementById('edCancelBtn').onclick = closeModal;
+        document.getElementById('edSaveBtn').onclick = () => {
+          // Validate serial items have at least 1 serial
+          const emptySerialItem = draftItems.find(it => it.hasSerial && (!it.serials || it.serials.length === 0));
+          if (emptySerialItem) {
+            showToast(`Sản phẩm "${emptySerialItem.name}" chưa chọn mã Serial nào (hoặc bấm Trả hàng để xóa)!`, 'warning');
+            return;
+          }
+
+          // Compute serialsReturned & serialsTaken
+          const origSnMap = new Map();
+          origItems.forEach(it => {
+            if (it.hasSerial) (it.serials || []).forEach(c => origSnMap.set(c.toLowerCase(), { productId: it.productId, sku: it.sku, code: c }));
+          });
+          const newSnMap = new Map();
+          draftItems.forEach(it => {
+            if (it.hasSerial) (it.serials || []).forEach(c => newSnMap.set(c.toLowerCase(), { productId: it.productId, sku: it.sku, code: c }));
+          });
+
+          const serialsReturned = [];
+          origSnMap.forEach((v, k) => { if (!newSnMap.has(k)) serialsReturned.push(v); });
+          const serialsTaken = [];
+          newSnMap.forEach((v, k) => { if (!origSnMap.has(k)) serialsTaken.push(v); });
+
+          // Return serials to stock & take new serials from stock
+          serialsReturned.forEach(ret => {
+            const prod = state.products.find(x => x.id === ret.productId || x.sku === ret.sku);
+            if (prod && prod.hasSerial) {
+              if (!(prod.serials || []).some(s => s.code.toLowerCase() === ret.code.toLowerCase())) {
+                prod.serials.push({ code: ret.code, status: 'in_stock', importDate: nowDateStr(), orderId: null, soldDate: null, customerId: null });
+              }
+            }
+          });
+          serialsTaken.forEach(tk => {
+            const prod = state.products.find(x => x.id === tk.productId || x.sku === tk.sku);
+            if (prod && prod.hasSerial) {
+              prod.serials = (prod.serials || []).filter(s => s.code.toLowerCase() !== tk.code.toLowerCase());
+            }
+          });
+
+          // Non-serial stock deltas
+          const origQtyMap = new Map();
+          origItems.filter(it => !it.hasSerial).forEach(it => origQtyMap.set(it.productId, (origQtyMap.get(it.productId) || 0) + (Number(it.qty) || 0)));
+          const newQtyMap = new Map();
+          draftItems.filter(it => !it.hasSerial).forEach(it => newQtyMap.set(it.productId, (newQtyMap.get(it.productId) || 0) + (Number(it.qty) || 0)));
+          const allNonSerialIds = new Set([...origQtyMap.keys(), ...newQtyMap.keys()]);
+          const stockDeltas = [];
+          allNonSerialIds.forEach(pid => {
+            const delta = (origQtyMap.get(pid) || 0) - (newQtyMap.get(pid) || 0); // + means returned to stock, - means taken from stock
+            if (delta !== 0) {
+              const prod = state.products.find(x => x.id === pid);
+              if (prod && !prod.hasSerial) {
+                prod.stock = Math.max(0, (Number(prod.stock) || 0) + delta);
+                stockDeltas.push({ productId: prod.id, sku: prod.sku, delta });
+              }
+            }
+          });
+
+          const { sub, disc, tot } = calcTotals();
+          const finalPaid = Math.min(tot, Math.max(0, parseMoneyVal(document.getElementById('edPaidInp').value)));
+          const basePay = String(order.paymentMethod || 'Tiền mặt').replace(/\s*\(Ghi nợ\)$/, '');
+
+          const updatedOrder = {
+            ...order,
+            date: editDate || order.date,
+            note: editNote.trim(),
+            subtotal: sub,
+            discount: disc,
+            total: tot,
+            paidAmount: finalPaid,
+            paymentMethod: (tot - finalPaid) > 0 ? `${basePay} (Ghi nợ)` : basePay,
+            items: draftItems
+          };
+
+          const cust = state.customers.find(c => c.id === order.customerId);
+          if (cust) {
+            cust.totalSpent = Math.max(0, (Number(cust.totalSpent) || 0) + (tot - oldTotal));
+            cust.points = Math.max(0, (Number(cust.points) || 0) + (calcEarnedPoints(tot) - calcEarnedPoints(oldTotal)));
+            cust.tier = calcCustomerTier(cust.totalSpent);
+          }
+
+          const oIdx = state.orders.findIndex(o => o.id === order.id);
+          if (oIdx >= 0) state.orders[oIdx] = updatedOrder;
+
+          addLog('Sửa/Đổi trả đơn', `Admin sửa đơn ${order.id}: Tổng ${fmtVND(oldTotal)} → ${fmtVND(tot)} (Trả ${serialsReturned.length} SN, Xuất ${serialsTaken.length} SN)`);
+          pushCloudEvent('edit_order', { orderId: order.id, updatedOrder, serialsReturned, serialsTaken, stockDeltas });
+          saveState();
+          closeModal();
+          renderAll();
+          showToast(`Đã cập nhật đơn ${order.id} & điều chỉnh kho Serial!`);
+        };
+      };
+
+      renderEditBody();
     }
 
     function renderOrders(container) {
@@ -3702,6 +4160,7 @@ function jsonOut(obj) {
                         </td>
                         <td class="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
                           ${debt > 0 ? `<button data-oid="${o.id}" class="collect-debt-btn px-2.5 py-1.5 rounded-lg bg-amber-500 text-white text-xs font-semibold hover:bg-amber-600">Thu nợ</button>` : ''}
+                          ${getRole().canAdmin ? `<button data-oid="${o.id}" class="edit-ord-btn px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold hover:bg-indigo-100">Sửa / Đổi trả</button>` : ''}
                           <button data-oid="${o.id}" class="view-inv-btn px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200">Hóa đơn</button>
                         </td>
                       </tr>
@@ -3737,6 +4196,9 @@ function jsonOut(obj) {
           const o = state.orders.find(x => x.id === b.dataset.oid);
           if (o) openInvoiceModal(o);
         });
+      });
+      container.querySelectorAll('.edit-ord-btn').forEach(b => {
+        b.addEventListener('click', () => openEditOrderModal(b.dataset.oid));
       });
       container.querySelectorAll('.collect-debt-btn').forEach(b => {
         b.addEventListener('click', () => {
