@@ -892,7 +892,7 @@ function jsonOut(obj) {
       }, 3200);
     }
 
-    function openModal({ title, bodyHtml, footerHtml = '', maxWidth = 'max-w-2xl', closeOnBackdrop = true, hideCloseBtn = false }) {
+    function openModal({ title, bodyHtml, footerHtml = '', maxWidth = 'max-w-2xl', closeOnBackdrop = false, hideCloseBtn = false }) {
       const overlay = document.getElementById('modalOverlay');
       const box = document.getElementById('modalBox');
       overlay.dataset.closeOnBackdrop = closeOnBackdrop ? '1' : '0';
@@ -4245,11 +4245,13 @@ function jsonOut(obj) {
       const today = new Date();
 
       for (const o of state.orders) {
-        const phone = o.phone || '';
+        const custObj = o.customerId ? state.customers.find(c => c.id === o.customerId) : null;
+        const phone = o.phone || (custObj ? custObj.phone : '') || '';
+        const addr = o.address || (custObj ? custObj.address : '') || '';
         for (const it of o.items) {
           const snStr = (it.serials || []).join(', ');
           if (q) {
-            const hay = `${snStr} ${o.id} ${o.customerName} ${phone} ${it.name} ${it.sku || ''} ${o.note || ''}`;
+            const hay = `${snStr} ${o.id} ${o.customerName} ${phone} ${addr} ${it.name} ${it.sku || ''} ${o.note || ''}`;
             if (!fuzzyMatch(hay, warrantyQuery)) continue;
           }
           const buyDate = new Date(o.date);
@@ -4266,6 +4268,7 @@ function jsonOut(obj) {
             product: it.name,
             customer: o.customerName,
             phone,
+            address: addr,
             buyDate: o.date,
             months: it.warrantyMonths || 12,
             expDate: expStr,
@@ -4318,8 +4321,9 @@ function jsonOut(obj) {
                           ${r.note ? `<div class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 mt-1 inline-block">📝 Ghi chú: ${r.note}</div>` : ''}
                         </td>
                         <td class="px-4 py-3">
-                          <div class="text-slate-800">${r.customer}</div>
-                          <div class="text-xs text-slate-400">${r.phone || '-'}</div>
+                          <div class="font-medium text-slate-800">${r.customer}</div>
+                          <div class="text-xs text-slate-500">${r.phone || '-'}</div>
+                          ${r.address ? `<div class="text-[11px] text-slate-500 mt-0.5">📍 ${r.address}</div>` : ''}
                         </td>
                         <td class="px-4 py-3 text-slate-600">${r.buyDate}</td>
                         <td class="px-4 py-3 text-slate-600">${r.expDate} (${r.months}T)</td>
