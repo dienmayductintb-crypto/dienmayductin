@@ -489,6 +489,17 @@
               prod.importHistory.unshift({ date: p.imp.date, qty: it.qty, cost: it.unitCost, supplier: p.imp.supplierName });
             }
           });
+          if (p.imp.supplierName) {
+            let sup = state.suppliers.find(s => s.id === p.imp.supplierId || s.name.toLowerCase() === p.imp.supplierName.toLowerCase());
+            if (!sup) {
+              sup = { id: p.imp.supplierId || ('NCC-' + Date.now().toString().slice(-5)), name: p.imp.supplierName, phone: '', address: '', totalImported: 0, debt: 0 };
+              state.suppliers.unshift(sup);
+            }
+            const tc = Number(p.imp.totalCost) || 0;
+            const pd = Number(p.imp.paidAmount) || 0;
+            sup.totalImported = (Number(sup.totalImported) || 0) + tc;
+            sup.debt = (Number(sup.debt) || 0) + Math.max(0, tc - pd);
+          }
           state.imports.unshift(p.imp);
         }
       } else if (ev.type === 'price' && p.productId) {
@@ -589,18 +600,18 @@
       }
 
       state.cloudSync.appliedTxIds.push(ev.txId);
-      if (state.cloudSync.appliedTxIds.length > 500) state.cloudSync.appliedTxIds = state.cloudSync.appliedTxIds.slice(-500);
+      if (state.cloudSync.appliedTxIds.length > 2000) state.cloudSync.appliedTxIds = state.cloudSync.appliedTxIds.slice(-2000);
       return true;
     }
 
-    async function pullFromCloud(silent = true) {
+    async function pullFromCloud(silent = true, forceFull = false) {
       const url = getSheetApiUrl();
       if (!url) { updateSyncIndicators(false); return { ok: false, noUrl: true }; }
       updateSyncIndicators(true);
       try {
         state.cloudSync = state.cloudSync || { apiUrl: url, lastSeq: 0, appliedTxIds: [] };
-        const since = Number(state.cloudSync.lastSeq) || 0;
-        const res = await fetch(`${url}?action=pull&since=${since}`, { method: 'GET' });
+        const since = forceFull ? 0 : (Number(state.cloudSync.lastSeq) || 0);
+        const res = await fetch(`${url}?action=pull&since=${since}&_t=${Date.now()}`, { method: 'GET', cache: 'no-store' });
         const data = await res.json();
         if (!data || !data.ok) throw new Error(data?.error || 'Pull failed');
         let changed = false;
@@ -640,7 +651,7 @@
           return data;
         }
         state.cloudSync.appliedTxIds.push(txId);
-        if (data.seq) state.cloudSync.lastSeq = Math.max(Number(state.cloudSync.lastSeq) || 0, Number(data.seq));
+        await saveState();
         updateSyncIndicators(false, true);
         return { ok: true, txId };
       } catch (err) {
@@ -2421,7 +2432,7 @@ function jsonOut(obj) {
 
       const role = getRole();
       const today = (role.canAdmin && posOrderDate) ? posOrderDate : nowDateStr();
-      const orderId = 'HD-' + today.replace(/-/g, '') + '-' + String(state.orders.length + 1).padStart(4, '0');
+      const orderId = 'HD-' + today.replace(/-/g, '') + '-' + String(state.orders.length + 1).padStart(4, '0') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase();
       const time = nowTimeStr();
       const cust = state.customers.find(c => c.id === posCustomerId);
       const editedAddrEl = document.getElementById('posEditCustAddrInput');
@@ -3539,7 +3550,7 @@ function jsonOut(obj) {
       });
 
       // Xác nhận nhập kho toàn bộ đơn chờ
-      document.getElementById('submitImportBtn').addEventListener('click', () => {
+      document.getElementById('submitImportBtn').addEventListener('click', async () => {
         if (impDraftItems.length === 0) { showToast('Đơn chờ đang trống!', 'warning'); return; }
         const supName = supInput.value.trim();
         if (!supName) { showToast('Vui lòng nhập tên Nhà cung cấp!', 'warning'); supInput.focus(); return; }
@@ -3602,7 +3613,7 @@ function jsonOut(obj) {
         sup.totalImported += totalCost;
         sup.debt += debt;
 
-        const impId = 'PN' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + String(state.imports.length + 1).padStart(3, '0');
+        const impId = 'PN' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + String(state.imports.length + 1).padStart(3, '0') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase();
         state.imports.unshift({
           id: impId,
           date: today,
@@ -3615,13 +3626,22 @@ function jsonOut(obj) {
         });
 
         addLog('Nhập kho', `Phiếu ${impId}: Nhập ${committedItems.length} mặt hàng (Tổng SL: ${totalQty}, ${fmtVND(totalCost)}) từ ${sup.name}`);
-        pushCloudEvent('import', { imp: state.imports[0] });
+        const createdImp = state.imports[0];
         impDraftItems = [];
         impSelectedProdId = '';
         impSupplierQuery = '';
-        saveState();
+        await saveState();
         renderAll();
-        showToast(`Đã nhập kho phiếu ${impId} (${committedItems.length} mặt hàng · ${totalQty} SP)!`);
+        if (getSheetApiUrl()) {
+          const syncRes = await pushCloudEvent('import', { imp: createdImp });
+          if (syncRes && syncRes.ok) {
+            showToast(`Đã nhập kho phiếu ${impId} & đồng bộ lên Google Sheet!`);
+          } else {
+            showToast(`Đã lưu phiếu ${impId} trên máy, nhưng chưa đẩy được lên Google Sheet (kiểm tra mạng)!`, 'warning');
+          }
+        } else {
+          showToast(`Đã nhập kho phiếu ${impId} (${committedItems.length} mặt hàng · ${totalQty} SP)!`);
+        }
       });
     }
 
@@ -5192,7 +5212,7 @@ function jsonOut(obj) {
         };
       }
 
-      document.getElementById('forceCloudSyncBtn').onclick = () => pullFromCloud(false);
+      document.getElementById('forceCloudSyncBtn').onclick = () => pullFromCloud(false, true);
       const saveUrlBtn = document.getElementById('saveSheetUrlBtn');
       if (saveUrlBtn) {
         saveUrlBtn.onclick = async () => {
@@ -5314,12 +5334,12 @@ function jsonOut(obj) {
       initShellListeners();
       const dSyncBtn = document.getElementById('desktopSyncBtn');
       const mSyncBtn = document.getElementById('mobileSyncBtn');
-      if (dSyncBtn) dSyncBtn.onclick = () => pullFromCloud(false);
-      if (mSyncBtn) mSyncBtn.onclick = () => pullFromCloud(false);
+      if (dSyncBtn) dSyncBtn.onclick = () => pullFromCloud(false, true);
+      if (mSyncBtn) mSyncBtn.onclick = () => pullFromCloud(false, true);
       renderAll();
       updateSyncIndicators(false);
       if (getSheetApiUrl()) {
-        pullFromCloud(true);
+        pullFromCloud(true, true);
         setInterval(() => { if (getSheetApiUrl()) pullFromCloud(true); }, 30000);
       }
     });
