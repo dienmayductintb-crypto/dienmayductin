@@ -403,8 +403,9 @@
     }
 
     const SHEET_URL_KEY = 'ductin_sheet_api_url';
+    const DEFAULT_SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbxvqQ0EEph4ncQGQAjydsjUgCwsyF2arT510BOZdjChV0-6PmbpCga5Rdc_hf_dCBYT/exec';
     function getSheetApiUrl() {
-      try { return localStorage.getItem(SHEET_URL_KEY) || (state?.cloudSync?.apiUrl || ''); } catch (e) { return state?.cloudSync?.apiUrl || ''; }
+      try { return localStorage.getItem(SHEET_URL_KEY) || (state?.cloudSync?.apiUrl || '') || DEFAULT_SHEET_API_URL; } catch (e) { return (state?.cloudSync?.apiUrl || '') || DEFAULT_SHEET_API_URL; }
     }
     function setSheetApiUrl(url) {
       const clean = String(url || '').trim();
@@ -4984,8 +4985,9 @@ function jsonOut(obj) {
 
                 ${baseShareUrl ? `
                   <div class="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2 text-xs">
-                    <div class="text-emerald-900 font-bold">Link chia sẻ an toàn cho nhân viên (mở lên tự nối Sheet & tự khóa đúng quyền, không vào Admin):</div>
+                    <div class="text-emerald-900 font-bold">Link chia sẻ tự động kết nối Google Sheet cho thiết bị khác:</div>
                     <div class="flex flex-wrap gap-2">
+                      <button id="copyOwnerLinkBtn" class="px-3 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800">Copy link Chủ cửa hàng (tự nối Sheet)</button>
                       <button id="copyCashierLinkBtn" class="px-3 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Copy link Thu ngân (Bán hàng)</button>
                       <button id="copyWarehouseLinkBtn" class="px-3 py-2 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700">Copy link Thủ kho (Nhập/Kiểm kho)</button>
                     </div>
@@ -5255,6 +5257,12 @@ function jsonOut(obj) {
           if (res.ok) showToast('Kết nối Google Sheet thành công!');
         };
       }
+      const copyOwnerBtn = document.getElementById('copyOwnerLinkBtn');
+      if (copyOwnerBtn) {
+        copyOwnerBtn.onclick = () => {
+          navigator.clipboard?.writeText(baseShareUrl).then(() => showToast('Đã copy link Chủ cửa hàng! Gửi sang điện thoại và mở bằng Safari/Chrome sẽ tự nối Sheet.'));
+        };
+      }
       const copyCashierBtn = document.getElementById('copyCashierLinkBtn');
       if (copyCashierBtn) {
         copyCashierBtn.onclick = () => {
@@ -5358,14 +5366,54 @@ function jsonOut(obj) {
         else state.activeTab = 'pos';
         await saveState();
       }
-      if (getSheetApiUrl()) setSheetApiUrl(getSheetApiUrl());
+      if (getSheetApiUrl()) {
+        setSheetApiUrl(getSheetApiUrl());
+        await saveState();
+      }
       document.getElementById('loadingScreen').classList.add('hidden');
       document.getElementById('app').classList.remove('hidden');
       initShellListeners();
+      function openQuickSheetConnectModal() {
+        openModal({
+          title: 'Thiết bị chưa kết nối Google Sheet',
+          bodyHtml: `
+            <div class="space-y-3 text-sm text-slate-700">
+              <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                Máy này đang <b>chưa có link Google Sheet</b> (chấm tròn màu xám), nên không thể tải đơn mới từ máy tính hay đẩy đơn lên được.
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Dán link Apps Script (https://script.google.com/macros/s/.../exec)</label>
+                <input id="quickSheetUrlInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" class="w-full text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              </div>
+              <div class="text-xs text-slate-500">Mẹo: Trên máy tính (đang chấm xanh), vào <b>Phân quyền & Hướng dẫn → Copy link Chủ cửa hàng (tự nối Sheet)</b> rồi gửi sang điện thoại mở bằng Safari/Chrome.</div>
+            </div>
+          `,
+          footerHtml: `
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium">Đóng</button>
+            <button type="button" id="quickSheetSaveBtn" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700">Lưu & Đồng bộ ngay</button>
+          `
+        });
+        document.getElementById('quickSheetSaveBtn').onclick = async () => {
+          const val = (document.getElementById('quickSheetUrlInput')?.value || '').trim();
+          if (!val.startsWith('https://script.google.com/')) {
+            showToast('Link phải bắt đầu bằng https://script.google.com/', 'error');
+            return;
+          }
+          setSheetApiUrl(val);
+          await saveState();
+          closeModal();
+          const r = await pullFromCloud(false, true);
+          if (r && r.ok) showToast('Đã kết nối Google Sheet & đồng bộ dữ liệu thành công!');
+        };
+      }
+      const handleSyncBtnClick = () => {
+        if (!getSheetApiUrl()) { openQuickSheetConnectModal(); return; }
+        pullFromCloud(false, true);
+      };
       const dSyncBtn = document.getElementById('desktopSyncBtn');
       const mSyncBtn = document.getElementById('mobileSyncBtn');
-      if (dSyncBtn) dSyncBtn.onclick = () => pullFromCloud(false, true);
-      if (mSyncBtn) mSyncBtn.onclick = () => pullFromCloud(false, true);
+      if (dSyncBtn) dSyncBtn.onclick = handleSyncBtnClick;
+      if (mSyncBtn) mSyncBtn.onclick = handleSyncBtnClick;
       renderAll();
       updateSyncIndicators(false);
       if (getSheetApiUrl()) {
