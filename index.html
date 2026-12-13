@@ -255,6 +255,7 @@
     let impSelectedProdId = '';
     let impSupplierQuery = '';
     let impDraftItems = [];
+    let impDraftDiscType = 'vnd';
     let impDraftDiscount = 0;
     let impDraftNote = '';
     let impHistorySearch = '';
@@ -800,6 +801,7 @@ function jsonOut(obj) {
 }`;
 
     const fmtVND = (n) => new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0)) + '₫';
+    const escapeHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const fmtMoneyInputVal = (n) => {
       if (n === '' || n === null || n === undefined) return '';
       const digits = String(n).replace(/\D/g, '');
@@ -2772,9 +2774,10 @@ function jsonOut(obj) {
                               <div><b>${h.date}</b> · ${h.supplier || '-'} (SL: ${h.qty})</div>
                               <div class="font-bold text-indigo-700 shrink-0">${fmtVND(h.cost)}</div>
                             </div>
-                            ${(h.note || h.discount) ? `
+                            ${(h.note || h.discount || h.itemDiscVnd) ? `
                               <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                ${h.discount ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">🎁 CK phiếu: -${fmtVND(h.discount)}</span>` : ''}
+                                ${h.itemDiscVnd ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">🎁 CK SP: -${fmtVND(h.itemDiscVnd)}</span>` : ''}
+                                ${h.discount ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">🎁 CK đơn: -${fmtVND(h.discount)}</span>` : ''}
                                 ${h.note ? `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">📝 ${escapeHtml(h.note)}</span>` : ''}
                               </div>
                             ` : ''}
@@ -3033,9 +3036,22 @@ function jsonOut(obj) {
         return;
       }
 
+      const calcImpItemLine = (it) => {
+        const raw = (Number(it.qty) || 0) * (Number(it.unitCost) || 0);
+        const dType = it.discType === 'pct' ? 'pct' : 'vnd';
+        const dVal = Math.max(0, Number(it.discVal) || 0);
+        const discVnd = dType === 'pct' ? Math.round(raw * Math.min(100, dVal) / 100) : Math.min(raw, dVal);
+        return { raw, discVnd, net: Math.max(0, raw - discVnd) };
+      };
+      const calcImpOrderDisc = (afterItemTotal) => {
+        const dType = impDraftDiscType === 'pct' ? 'pct' : 'vnd';
+        const dVal = Math.max(0, Number(impDraftDiscount) || 0);
+        return dType === 'pct' ? Math.round(afterItemTotal * Math.min(100, dVal) / 100) : Math.min(afterItemTotal, dVal);
+      };
       const draftTotalQty = impDraftItems.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
-      const draftRawCost = impDraftItems.reduce((sum, it) => sum + (Number(it.qty) || 0) * (Number(it.unitCost) || 0), 0);
-      const draftTotalCost = Math.max(0, draftRawCost - (Number(impDraftDiscount) || 0));
+      const draftAfterItemCost = impDraftItems.reduce((sum, it) => sum + calcImpItemLine(it).net, 0);
+      const draftOrderDiscVnd = calcImpOrderDisc(draftAfterItemCost);
+      const draftTotalCost = Math.max(0, draftAfterItemCost - draftOrderDiscVnd);
 
       el.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -3098,7 +3114,10 @@ function jsonOut(obj) {
               <div id="impDraftList" class="space-y-2.5 max-h-72 overflow-y-auto">
                 ${impDraftItems.length === 0
                   ? '<div class="text-xs text-slate-400 text-center py-6 border border-dashed border-slate-200 rounded-xl">Chưa có sản phẩm nào trong đơn chờ. Hãy chọn sản phẩm bên trái và bấm <b>Thêm sản phẩm vào đơn chờ</b>.</div>'
-                  : impDraftItems.map((it, idx) => `
+                  : impDraftItems.map((it, idx) => {
+                    const lineInfo = calcImpItemLine(it);
+                    const dType = it.discType === 'pct' ? 'pct' : 'vnd';
+                    return `
                     <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
                       <div class="flex items-start justify-between gap-2">
                         <div>
@@ -3121,8 +3140,19 @@ function jsonOut(obj) {
                         </div>
                         <div class="text-right">
                           <span class="text-[11px] text-slate-500 block">Thành tiền</span>
-                          <span data-draft-line-total="${idx}" class="font-bold text-indigo-700">${fmtVND((Number(it.qty) || 0) * (Number(it.unitCost) || 0))}</span>
+                          <span data-draft-line-total="${idx}" class="font-bold text-indigo-700">${fmtVND(lineInfo.net)}</span>
                         </div>
+                      </div>
+                      <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
+                        <span class="text-[11px] font-medium text-emerald-700 shrink-0">Chiết khấu</span>
+                        <div class="flex items-center gap-1.5 flex-1 justify-end">
+                          <select data-draft-disc-type="${idx}" class="bg-white border border-emerald-200 rounded-lg px-1.5 py-1 text-[11px] font-semibold text-emerald-800">
+                            <option value="vnd" ${dType === 'vnd' ? 'selected' : ''}>VNĐ</option>
+                            <option value="pct" ${dType === 'pct' ? 'selected' : ''}>%</option>
+                          </select>
+                          <input type="text" inputmode="${dType === 'pct' ? 'decimal' : 'numeric'}" value="${it.discVal ? (dType === 'pct' ? it.discVal : fmtMoneyInputVal(it.discVal)) : ''}" data-draft-disc-val="${idx}" placeholder="${dType === 'pct' ? 'VD: 5' : 'VD: 200.000'}" class="${dType === 'pct' ? '' : 'money-input '}w-28 bg-white border border-emerald-200 rounded-lg px-2 py-1 text-xs font-semibold text-emerald-800 text-right">
+                        </div>
+                        <span data-draft-line-disc="${idx}" class="text-[11px] font-semibold text-emerald-700 shrink-0 min-w-[58px] text-right">${lineInfo.discVnd > 0 ? '-' + fmtVND(lineInfo.discVnd) : ''}</span>
                       </div>
                       ${it.serials.length ? `
                         <div class="flex flex-wrap gap-1 pt-1 border-t border-slate-200/70">
@@ -3130,15 +3160,21 @@ function jsonOut(obj) {
                         </div>
                       ` : ''}
                     </div>
-                  `).join('')
+                  `; }).join('')
                 }
               </div>
 
               <div class="pt-3 border-t border-slate-200 space-y-2.5">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label class="block text-xs font-medium text-emerald-700 mb-1">Chiết khấu / Lì xì / Hỗ trợ hãng (VNĐ)</label>
-                    <input id="impDiscountInput" type="text" inputmode="numeric" value="${impDraftDiscount ? fmtMoneyInputVal(impDraftDiscount) : ''}" placeholder="VD: 500.000 (trừ vào tổng)" class="money-input w-full text-sm font-semibold bg-emerald-50/50 border border-emerald-200 rounded-xl px-3 py-2 text-emerald-800">
+                    <label class="block text-xs font-medium text-emerald-700 mb-1">Chiết khấu (tổng đơn)</label>
+                    <div class="flex gap-1.5">
+                      <select id="impDiscTypeSelect" class="bg-emerald-50/70 border border-emerald-200 rounded-xl px-2.5 py-2 text-xs font-semibold text-emerald-800 shrink-0">
+                        <option value="vnd" ${impDraftDiscType === 'vnd' ? 'selected' : ''}>VNĐ</option>
+                        <option value="pct" ${impDraftDiscType === 'pct' ? 'selected' : ''}>%</option>
+                      </select>
+                      <input id="impDiscountInput" type="text" inputmode="${impDraftDiscType === 'pct' ? 'decimal' : 'numeric'}" value="${impDraftDiscount ? (impDraftDiscType === 'pct' ? impDraftDiscount : fmtMoneyInputVal(impDraftDiscount)) : ''}" placeholder="${impDraftDiscType === 'pct' ? 'VD: 5 (%)' : 'VD: 500.000'}" class="${impDraftDiscType === 'pct' ? '' : 'money-input '}w-full text-sm font-semibold bg-emerald-50/50 border border-emerald-200 rounded-xl px-3 py-2 text-emerald-800">
+                    </div>
                   </div>
                   <div>
                     <label class="block text-xs font-medium text-amber-800 mb-1">Ghi chú đơn nhập (chương trình / lý do giá)</label>
@@ -3147,12 +3183,12 @@ function jsonOut(obj) {
                 </div>
                 <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80 space-y-1 text-xs">
                   <div class="flex justify-between text-slate-600">
-                    <span>Tổng tiền hàng:</span>
-                    <span id="impDraftRawTotal" class="font-semibold text-slate-800">${fmtVND(draftRawCost)}</span>
+                    <span>Tổng tiền hàng (sau CK từng SP):</span>
+                    <span id="impDraftRawTotal" class="font-semibold text-slate-800">${fmtVND(draftAfterItemCost)}</span>
                   </div>
                   <div class="flex justify-between text-emerald-700">
-                    <span>Chiết khấu / Lì xì:</span>
-                    <span id="impDraftDiscountDisp" class="font-semibold">-${fmtVND(impDraftDiscount)}</span>
+                    <span>Chiết khấu:</span>
+                    <span id="impDraftDiscountDisp" class="font-semibold">-${fmtVND(draftOrderDiscVnd)}</span>
                   </div>
                   <div class="flex items-center justify-between text-sm pt-1 border-t border-slate-200">
                     <span class="font-semibold text-slate-800">Tổng tiền phiếu nhập:</span>
@@ -3435,11 +3471,11 @@ function jsonOut(obj) {
                 </div>
               </div>
               ${(imp.items || []).map(it => `
-                <div class="text-slate-700">• ${it.name} (SL: ${it.qty})${it.serials && it.serials.length ? ` — <span class="font-mono text-indigo-600">${it.serials.join(', ')}</span>` : ''}</div>
+                <div class="text-slate-700">• ${it.name} (SL: ${it.qty})${it.discountVnd ? ` <span class="text-emerald-700 font-semibold">(CK: -${fmtVND(it.discountVnd)}${it.discType === 'pct' ? ` · ${it.discVal}%` : ''})</span>` : ''}${it.serials && it.serials.length ? ` — <span class="font-mono text-indigo-600">${it.serials.join(', ')}</span>` : ''}</div>
               `).join('')}
               ${(imp.discount || imp.note) ? `
                 <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  ${imp.discount ? `<span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">🎁 Chiết khấu / Lì xì: -${fmtVND(imp.discount)}</span>` : ''}
+                  ${imp.discount ? `<span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">🎁 Chiết khấu: -${fmtVND(imp.discount)}${imp.discType === 'pct' ? ` (${imp.discVal}%)` : ''}</span>` : ''}
                   ${imp.note ? `<span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">📝 ${escapeHtml(imp.note)}</span>` : ''}
                 </div>
               ` : ''}
@@ -3557,11 +3593,23 @@ function jsonOut(obj) {
       });
 
       // Thao tác trên đơn chờ
+      const discTypeSel = document.getElementById('impDiscTypeSelect');
+      if (discTypeSel) {
+        discTypeSel.addEventListener('change', () => {
+          impDraftDiscType = discTypeSel.value === 'pct' ? 'pct' : 'vnd';
+          impDraftDiscount = 0;
+          renderInventoryImport(el);
+        });
+      }
       const discIn = document.getElementById('impDiscountInput');
       if (discIn) {
         discIn.addEventListener('input', () => {
-          impDraftDiscount = Math.max(0, parseMoneyVal(discIn.value));
-          recalcDraftTotals();
+          if (impDraftDiscType === 'pct') {
+            impDraftDiscount = Math.min(100, Math.max(0, parseFloat(String(discIn.value).replace(',', '.')) || 0));
+          } else {
+            impDraftDiscount = Math.max(0, parseMoneyVal(discIn.value));
+          }
+          updateImpDraftTotalsDOM();
         });
       }
       const noteIn = document.getElementById('impNoteInput');
@@ -3569,7 +3617,7 @@ function jsonOut(obj) {
         noteIn.addEventListener('input', () => { impDraftNote = noteIn.value; });
       }
       const clearBtn = document.getElementById('clearImpDraftBtn');
-      if (clearBtn) clearBtn.onclick = () => { impDraftItems = []; impDraftDiscount = 0; impDraftNote = ''; renderInventoryImport(el); };
+      if (clearBtn) clearBtn.onclick = () => { impDraftItems = []; impDraftDiscType = 'vnd'; impDraftDiscount = 0; impDraftNote = ''; renderInventoryImport(el); };
 
       el.querySelectorAll('[data-rm-draft]').forEach(btn => {
         btn.onclick = () => {
@@ -3591,13 +3639,15 @@ function jsonOut(obj) {
       const updateImpDraftTotalsDOM = () => {
         let totQ = 0, totC = 0;
         impDraftItems.forEach((it, idx) => {
-          const lineC = (Number(it.qty) || 0) * (Number(it.unitCost) || 0);
+          const info = calcImpItemLine(it);
           totQ += (Number(it.qty) || 0);
-          totC += lineC;
+          totC += info.net;
           const lineEl = el.querySelector(`[data-draft-line-total="${idx}"]`);
-          if (lineEl) lineEl.textContent = fmtVND(lineC);
+          if (lineEl) lineEl.textContent = fmtVND(info.net);
+          const discEl = el.querySelector(`[data-draft-line-disc="${idx}"]`);
+          if (discEl) discEl.textContent = info.discVnd > 0 ? `-${fmtVND(info.discVnd)}` : '';
         });
-        const disc = Math.max(0, Number(impDraftDiscount) || 0);
+        const disc = calcImpOrderDisc(totC);
         const netC = Math.max(0, totC - disc);
         const rtEl = document.getElementById('impDraftRawTotal');
         if (rtEl) rtEl.textContent = fmtVND(totC);
@@ -3612,6 +3662,28 @@ function jsonOut(obj) {
         const paidIn = document.getElementById('impPaidInput');
         if (paidIn) paidIn.placeholder = `Để trống = Trả đủ ${netC ? fmtVND(netC) : ''}`;
       };
+      el.querySelectorAll('[data-draft-disc-type]').forEach(sel => {
+        sel.addEventListener('change', () => {
+          const idx = Number(sel.getAttribute('data-draft-disc-type'));
+          if (!impDraftItems[idx]) return;
+          impDraftItems[idx].discType = sel.value === 'pct' ? 'pct' : 'vnd';
+          impDraftItems[idx].discVal = 0;
+          renderInventoryImport(el);
+        });
+      });
+      el.querySelectorAll('[data-draft-disc-val]').forEach(inp => {
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.getAttribute('data-draft-disc-val'));
+          const it = impDraftItems[idx];
+          if (!it) return;
+          if (it.discType === 'pct') {
+            it.discVal = Math.min(100, Math.max(0, parseFloat(String(inp.value).replace(',', '.')) || 0));
+          } else {
+            it.discVal = Math.max(0, parseMoneyVal(inp.value));
+          }
+          updateImpDraftTotalsDOM();
+        });
+      });
       el.querySelectorAll('[data-draft-qty]').forEach(inp => {
         const onQty = () => {
           const idx = Number(inp.getAttribute('data-draft-qty'));
@@ -3661,6 +3733,11 @@ function jsonOut(obj) {
         let totalQty = 0;
         const committedItems = [];
 
+        const impNoteClean = (impDraftNote || '').trim();
+        let rawSubtotal = 0;
+        let itemDiscountTotal = 0;
+        const pendingOrderDiscPreview = calcImpOrderDisc(impDraftItems.reduce((s, x) => s + calcImpItemLine(x).net, 0));
+
         impDraftItems.forEach(it => {
           const prod = state.products.find(x => x.id === it.productId);
           if (!prod) return;
@@ -3671,11 +3748,24 @@ function jsonOut(obj) {
           } else {
             prod.stock = (Number(prod.stock) || 0) + Number(it.qty);
           }
-          prod.costPrice = it.unitCost;
+          const lineInfo = calcImpItemLine(it);
+          const effUnitCost = it.qty > 0 ? Math.round(lineInfo.net / Number(it.qty)) : Number(it.unitCost);
+          prod.costPrice = effUnitCost;
           prod.importHistory = prod.importHistory || [];
-          prod.importHistory.unshift({ date: today, qty: it.qty, cost: it.unitCost, supplier: sup.name, note: (impDraftNote || '').trim(), discount: Math.max(0, Number(impDraftDiscount) || 0) });
+          prod.importHistory.unshift({
+            date: today,
+            qty: it.qty,
+            cost: effUnitCost,
+            unitCost: it.unitCost,
+            itemDiscVnd: lineInfo.discVnd,
+            supplier: sup.name,
+            note: impNoteClean,
+            discount: pendingOrderDiscPreview
+          });
 
-          totalCost += Number(it.qty) * Number(it.unitCost);
+          rawSubtotal += lineInfo.raw;
+          itemDiscountTotal += lineInfo.discVnd;
+          totalCost += lineInfo.net;
           totalQty += Number(it.qty);
           committedItems.push({
             productId: prod.id,
@@ -3684,14 +3774,17 @@ function jsonOut(obj) {
             hasSerial: prod.hasSerial,
             qty: it.qty,
             unitCost: it.unitCost,
+            discType: it.discType === 'pct' ? 'pct' : 'vnd',
+            discVal: Number(it.discVal) || 0,
+            discountVnd: lineInfo.discVnd,
+            netCost: lineInfo.net,
             serials: [...it.serials]
           });
         });
 
         const subtotal = totalCost;
-        const discount = Math.max(0, Number(impDraftDiscount) || 0);
+        const discount = calcImpOrderDisc(subtotal);
         const netTotalCost = Math.max(0, subtotal - discount);
-        const impNoteClean = (impDraftNote || '').trim();
         const paidRaw = document.getElementById('impPaidInput').value.trim();
         const paid = paidRaw === '' ? netTotalCost : Math.min(netTotalCost, Math.max(0, parseMoneyVal(paidRaw)));
         const debt = netTotalCost - paid;
@@ -3706,7 +3799,11 @@ function jsonOut(obj) {
           supplierId: sup.id,
           supplierName: sup.name,
           staffName: getRole().short,
+          rawSubtotal,
+          itemDiscountTotal,
           subtotal,
+          discType: impDraftDiscType,
+          discVal: Number(impDraftDiscount) || 0,
           discount,
           note: impNoteClean,
           totalCost: netTotalCost,
@@ -3714,9 +3811,10 @@ function jsonOut(obj) {
           items: committedItems
         });
 
-        addLog('Nhập kho', `Phiếu ${impId}: Nhập ${committedItems.length} mặt hàng (Tổng SL: ${totalQty}, ${fmtVND(netTotalCost)}${discount ? `, CK -${fmtVND(discount)}` : ''}) từ ${sup.name}${impNoteClean ? ` · ${impNoteClean}` : ''}`);
+        addLog('Nhập kho', `Phiếu ${impId}: Nhập ${committedItems.length} mặt hàng (Tổng SL: ${totalQty}, ${fmtVND(netTotalCost)}${(itemDiscountTotal + discount) ? `, CK -${fmtVND(itemDiscountTotal + discount)}` : ''}) từ ${sup.name}${impNoteClean ? ` · ${impNoteClean}` : ''}`);
         const createdImp = state.imports[0];
         impDraftItems = [];
+        impDraftDiscType = 'vnd';
         impDraftDiscount = 0;
         impDraftNote = '';
         impSelectedProdId = '';
