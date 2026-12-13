@@ -447,7 +447,7 @@
       const p = ev.payload || {};
 
       if (ev.type === 'sale' && p.order) {
-        if (!state.orders.some(o => o.id === p.order.id)) {
+        if (!state.orders.some(o => o.id === p.order.id && o.date === p.order.date && Number(o.total || 0) === Number(p.order.total || 0))) {
           if (p.newCustomer && !state.customers.some(c => c.id === p.newCustomer.id)) {
             state.customers.unshift(p.newCustomer);
           }
@@ -471,7 +471,8 @@
           state.orders.unshift(p.order);
         }
       } else if (ev.type === 'import' && p.imp) {
-        if (!state.imports.some(i => i.id === p.imp.id)) {
+        if (!state.imports.some(i => i.id === p.imp.id && i.date === p.imp.date && Number(i.totalCost || 0) === Number(p.imp.totalCost || 0) && (i.supplierName || '') === (p.imp.supplierName || ''))) {
+          p.imp.cloudSynced = true;
           (p.imp.items || []).forEach(it => {
             const prod = state.products.find(x => x.id === it.productId || x.sku === it.sku);
             if (!prod) return;
@@ -3391,9 +3392,15 @@ function jsonOut(obj) {
                 <span>${imp.id} · ${imp.date}</span>
                 <span class="text-indigo-700">${fmtVND(imp.totalCost)}</span>
               </div>
-              <div class="flex justify-between items-center gap-2">
+              <div class="flex justify-between items-center gap-2 flex-wrap">
                 <span class="text-slate-500">NCC: <b class="text-slate-700">${imp.supplierName}</b></span>
-                <button type="button" data-ret-imp="${imp.id}" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 font-semibold hover:bg-amber-100 shrink-0">Hoàn trả NCC</button>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  ${imp.cloudSynced
+                    ? `<span class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">✓ Đã lên Sheet</span>`
+                    : `<button type="button" data-push-imp="${imp.id}" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold hover:bg-indigo-100">☁ Đẩy lên Sheet</button>`
+                  }
+                  <button type="button" data-ret-imp="${imp.id}" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 font-semibold hover:bg-amber-100">Hoàn trả NCC</button>
+                </div>
               </div>
               ${(imp.items || []).map(it => `
                 <div class="text-slate-700">• ${it.name} (SL: ${it.qty})${it.serials && it.serials.length ? ` — <span class="font-mono text-indigo-600">${it.serials.join(', ')}</span>` : ''}</div>
@@ -3409,6 +3416,26 @@ function jsonOut(obj) {
         }).join('');
         listEl.querySelectorAll('[data-ret-imp]').forEach(b => {
           b.onclick = () => openSupplierReturnModal(b.getAttribute('data-ret-imp'));
+        });
+        listEl.querySelectorAll('[data-push-imp]').forEach(b => {
+          b.onclick = async () => {
+            if (!getSheetApiUrl()) { showToast('Chưa kết nối link Google Sheet!', 'error'); return; }
+            const imp = state.imports.find(x => x.id === b.getAttribute('data-push-imp'));
+            if (!imp) return;
+            b.disabled = true;
+            b.textContent = 'Đang đẩy...';
+            const res = await pushCloudEvent('import', { imp });
+            if (res && res.ok) {
+              imp.cloudSynced = true;
+              await saveState();
+              renderImpHistoryList();
+              showToast(`Đã đẩy phiếu ${imp.id} lên Google Sheet! Máy tính bấm Đồng bộ / F5 để nhận.`);
+            } else {
+              b.disabled = false;
+              b.textContent = '☁ Đẩy lên Sheet';
+              showToast('Đẩy lên Sheet thất bại, kiểm tra kết nối mạng!', 'error');
+            }
+          };
         });
       };
       renderImpHistoryList();
@@ -3635,9 +3662,12 @@ function jsonOut(obj) {
         if (getSheetApiUrl()) {
           const syncRes = await pushCloudEvent('import', { imp: createdImp });
           if (syncRes && syncRes.ok) {
+            createdImp.cloudSynced = true;
+            await saveState();
+            renderImpHistoryList();
             showToast(`Đã nhập kho phiếu ${impId} & đồng bộ lên Google Sheet!`);
           } else {
-            showToast(`Đã lưu phiếu ${impId} trên máy, nhưng chưa đẩy được lên Google Sheet (kiểm tra mạng)!`, 'warning');
+            showToast(`Đã lưu phiếu ${impId} trên máy, nhưng chưa đẩy được lên Google Sheet (bấm "☁ Đẩy lên Sheet" ở phiếu bên dưới)!`, 'warning');
           }
         } else {
           showToast(`Đã nhập kho phiếu ${impId} (${committedItems.length} mặt hàng · ${totalQty} SP)!`);
