@@ -255,6 +255,8 @@
     let impSelectedProdId = '';
     let impSupplierQuery = '';
     let impDraftItems = [];
+    let impDraftDiscount = 0;
+    let impDraftNote = '';
     let impHistorySearch = '';
 
     function resetSearchInputs() {
@@ -488,7 +490,7 @@
             if (it.unitCost !== undefined) {
               prod.costPrice = it.unitCost;
               prod.importHistory = prod.importHistory || [];
-              prod.importHistory.unshift({ date: p.imp.date, qty: it.qty, cost: it.unitCost, supplier: p.imp.supplierName });
+              prod.importHistory.unshift({ date: p.imp.date, qty: it.qty, cost: it.unitCost, supplier: p.imp.supplierName, note: p.imp.note || '', discount: p.imp.discount || 0, impId: p.imp.id });
             }
           });
           if (p.imp.supplierName) {
@@ -2765,9 +2767,17 @@ function jsonOut(obj) {
                     ${hist.length === 0 ? '<div class="text-xs text-slate-400">Chưa có đợt nhập mới nào kể từ khi khởi tạo dữ liệu. Giá nhập trung bình tạm tính bằng giá nhập gần nhất.</div>' : `
                       <div class="max-h-40 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">
                         ${hist.map(h => `
-                          <div class="px-3 py-2 flex justify-between items-center">
-                            <div><b>${h.date}</b> · ${h.supplier || '-'} (SL: ${h.qty})</div>
-                            <div class="font-bold text-indigo-700">${fmtVND(h.cost)}</div>
+                          <div class="px-3 py-2 space-y-1">
+                            <div class="flex justify-between items-center gap-2">
+                              <div><b>${h.date}</b> · ${h.supplier || '-'} (SL: ${h.qty})</div>
+                              <div class="font-bold text-indigo-700 shrink-0">${fmtVND(h.cost)}</div>
+                            </div>
+                            ${(h.note || h.discount) ? `
+                              <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                ${h.discount ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">🎁 CK phiếu: -${fmtVND(h.discount)}</span>` : ''}
+                                ${h.note ? `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">📝 ${escapeHtml(h.note)}</span>` : ''}
+                              </div>
+                            ` : ''}
                           </div>
                         `).join('')}
                       </div>
@@ -3024,7 +3034,8 @@ function jsonOut(obj) {
       }
 
       const draftTotalQty = impDraftItems.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
-      const draftTotalCost = impDraftItems.reduce((sum, it) => sum + (Number(it.qty) || 0) * (Number(it.unitCost) || 0), 0);
+      const draftRawCost = impDraftItems.reduce((sum, it) => sum + (Number(it.qty) || 0) * (Number(it.unitCost) || 0), 0);
+      const draftTotalCost = Math.max(0, draftRawCost - (Number(impDraftDiscount) || 0));
 
       el.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -3123,10 +3134,30 @@ function jsonOut(obj) {
                 }
               </div>
 
-              <div class="pt-3 border-t border-slate-200 space-y-3">
-                <div class="flex items-center justify-between text-sm">
-                  <span class="font-semibold text-slate-700">Tổng tiền phiếu nhập:</span>
-                  <span id="impDraftGrandTotal" class="text-lg font-extrabold text-indigo-700">${fmtVND(draftTotalCost)}</span>
+              <div class="pt-3 border-t border-slate-200 space-y-2.5">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label class="block text-xs font-medium text-emerald-700 mb-1">Chiết khấu / Lì xì / Hỗ trợ hãng (VNĐ)</label>
+                    <input id="impDiscountInput" type="text" inputmode="numeric" value="${impDraftDiscount ? fmtMoneyInputVal(impDraftDiscount) : ''}" placeholder="VD: 500.000 (trừ vào tổng)" class="money-input w-full text-sm font-semibold bg-emerald-50/50 border border-emerald-200 rounded-xl px-3 py-2 text-emerald-800">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-amber-800 mb-1">Ghi chú đơn nhập (chương trình / lý do giá)</label>
+                    <input id="impNoteInput" type="text" value="${escapeHtml(impDraftNote)}" placeholder="VD: Lễ 12/12 hãng lì xì 500k..." class="w-full text-xs bg-amber-50/50 border border-amber-200 rounded-xl px-3 py-2.5 text-slate-800">
+                  </div>
+                </div>
+                <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80 space-y-1 text-xs">
+                  <div class="flex justify-between text-slate-600">
+                    <span>Tổng tiền hàng:</span>
+                    <span id="impDraftRawTotal" class="font-semibold text-slate-800">${fmtVND(draftRawCost)}</span>
+                  </div>
+                  <div class="flex justify-between text-emerald-700">
+                    <span>Chiết khấu / Lì xì:</span>
+                    <span id="impDraftDiscountDisp" class="font-semibold">-${fmtVND(impDraftDiscount)}</span>
+                  </div>
+                  <div class="flex items-center justify-between text-sm pt-1 border-t border-slate-200">
+                    <span class="font-semibold text-slate-800">Tổng tiền phiếu nhập:</span>
+                    <span id="impDraftGrandTotal" class="text-lg font-extrabold text-indigo-700">${fmtVND(draftTotalCost)}</span>
+                  </div>
                 </div>
                 <div>
                   <label class="block text-xs font-medium text-slate-600 mb-1">Thanh toán ngay cho NCC (VNĐ)</label>
@@ -3406,6 +3437,12 @@ function jsonOut(obj) {
               ${(imp.items || []).map(it => `
                 <div class="text-slate-700">• ${it.name} (SL: ${it.qty})${it.serials && it.serials.length ? ` — <span class="font-mono text-indigo-600">${it.serials.join(', ')}</span>` : ''}</div>
               `).join('')}
+              ${(imp.discount || imp.note) ? `
+                <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  ${imp.discount ? `<span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">🎁 Chiết khấu / Lì xì: -${fmtVND(imp.discount)}</span>` : ''}
+                  ${imp.note ? `<span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">📝 ${escapeHtml(imp.note)}</span>` : ''}
+                </div>
+              ` : ''}
               ${rets.length ? `
                 <div class="mt-1 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-0.5">
                   <div class="font-bold">Đã hoàn trả NCC: ${fmtVND(retTotal)} (${rets.length} lần)</div>
@@ -3520,8 +3557,19 @@ function jsonOut(obj) {
       });
 
       // Thao tác trên đơn chờ
+      const discIn = document.getElementById('impDiscountInput');
+      if (discIn) {
+        discIn.addEventListener('input', () => {
+          impDraftDiscount = Math.max(0, parseMoneyVal(discIn.value));
+          recalcDraftTotals();
+        });
+      }
+      const noteIn = document.getElementById('impNoteInput');
+      if (noteIn) {
+        noteIn.addEventListener('input', () => { impDraftNote = noteIn.value; });
+      }
       const clearBtn = document.getElementById('clearImpDraftBtn');
-      if (clearBtn) clearBtn.onclick = () => { impDraftItems = []; renderInventoryImport(el); };
+      if (clearBtn) clearBtn.onclick = () => { impDraftItems = []; impDraftDiscount = 0; impDraftNote = ''; renderInventoryImport(el); };
 
       el.querySelectorAll('[data-rm-draft]').forEach(btn => {
         btn.onclick = () => {
@@ -3549,14 +3597,20 @@ function jsonOut(obj) {
           const lineEl = el.querySelector(`[data-draft-line-total="${idx}"]`);
           if (lineEl) lineEl.textContent = fmtVND(lineC);
         });
+        const disc = Math.max(0, Number(impDraftDiscount) || 0);
+        const netC = Math.max(0, totC - disc);
+        const rtEl = document.getElementById('impDraftRawTotal');
+        if (rtEl) rtEl.textContent = fmtVND(totC);
+        const ddEl = document.getElementById('impDraftDiscountDisp');
+        if (ddEl) ddEl.textContent = `-${fmtVND(disc)}`;
         const gtEl = document.getElementById('impDraftGrandTotal');
-        if (gtEl) gtEl.textContent = fmtVND(totC);
+        if (gtEl) gtEl.textContent = fmtVND(netC);
         const subEl = document.getElementById('impDraftSummarySub');
         if (subEl) subEl.textContent = `${impDraftItems.length} mặt hàng · Tổng SL: ${totQ}`;
         const sqEl = document.getElementById('impSubmitTotalQty');
         if (sqEl) sqEl.textContent = totQ;
         const paidIn = document.getElementById('impPaidInput');
-        if (paidIn) paidIn.placeholder = `Để trống = Trả đủ ${totC ? fmtVND(totC) : ''}`;
+        if (paidIn) paidIn.placeholder = `Để trống = Trả đủ ${netC ? fmtVND(netC) : ''}`;
       };
       el.querySelectorAll('[data-draft-qty]').forEach(inp => {
         const onQty = () => {
@@ -3619,7 +3673,7 @@ function jsonOut(obj) {
           }
           prod.costPrice = it.unitCost;
           prod.importHistory = prod.importHistory || [];
-          prod.importHistory.unshift({ date: today, qty: it.qty, cost: it.unitCost, supplier: sup.name });
+          prod.importHistory.unshift({ date: today, qty: it.qty, cost: it.unitCost, supplier: sup.name, note: (impDraftNote || '').trim(), discount: Math.max(0, Number(impDraftDiscount) || 0) });
 
           totalCost += Number(it.qty) * Number(it.unitCost);
           totalQty += Number(it.qty);
@@ -3634,11 +3688,15 @@ function jsonOut(obj) {
           });
         });
 
+        const subtotal = totalCost;
+        const discount = Math.max(0, Number(impDraftDiscount) || 0);
+        const netTotalCost = Math.max(0, subtotal - discount);
+        const impNoteClean = (impDraftNote || '').trim();
         const paidRaw = document.getElementById('impPaidInput').value.trim();
-        const paid = paidRaw === '' ? totalCost : Math.min(totalCost, Math.max(0, parseMoneyVal(paidRaw)));
-        const debt = totalCost - paid;
+        const paid = paidRaw === '' ? netTotalCost : Math.min(netTotalCost, Math.max(0, parseMoneyVal(paidRaw)));
+        const debt = netTotalCost - paid;
 
-        sup.totalImported += totalCost;
+        sup.totalImported += netTotalCost;
         sup.debt += debt;
 
         const impId = 'PN' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + String(state.imports.length + 1).padStart(3, '0') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase();
@@ -3648,14 +3706,19 @@ function jsonOut(obj) {
           supplierId: sup.id,
           supplierName: sup.name,
           staffName: getRole().short,
-          totalCost,
+          subtotal,
+          discount,
+          note: impNoteClean,
+          totalCost: netTotalCost,
           paidAmount: paid,
           items: committedItems
         });
 
-        addLog('Nhập kho', `Phiếu ${impId}: Nhập ${committedItems.length} mặt hàng (Tổng SL: ${totalQty}, ${fmtVND(totalCost)}) từ ${sup.name}`);
+        addLog('Nhập kho', `Phiếu ${impId}: Nhập ${committedItems.length} mặt hàng (Tổng SL: ${totalQty}, ${fmtVND(netTotalCost)}${discount ? `, CK -${fmtVND(discount)}` : ''}) từ ${sup.name}${impNoteClean ? ` · ${impNoteClean}` : ''}`);
         const createdImp = state.imports[0];
         impDraftItems = [];
+        impDraftDiscount = 0;
+        impDraftNote = '';
         impSelectedProdId = '';
         impSupplierQuery = '';
         await saveState();
