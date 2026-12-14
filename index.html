@@ -14,7 +14,13 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
+    html, body { -webkit-tap-highlight-color: transparent; touch-action: manipulation; overscroll-behavior-y: contain; }
     body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    button, a, input, select, textarea, label { touch-action: manipulation; }
+    .overflow-x-auto, .overflow-y-auto { -webkit-overflow-scrolling: touch; }
+    @media (max-width: 1023px) {
+      input, select, textarea { font-size: 16px !important; }
+    }
     @media print {
       .no-print { display: none !important; }
       .print-only { display: block !important; position: static !important; box-shadow: none !important; }
@@ -270,6 +276,11 @@
       impSelectedProdId = '';
       impSupplierQuery = '';
     }
+
+    const debounce = (fn, wait = 120) => {
+      let t;
+      return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), wait); };
+    };
 
     function normVN(str) {
       return String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim();
@@ -1913,38 +1924,7 @@ function jsonOut(obj) {
                   </div>
                 </div>
 
-                ${!q ? `
-                  <div class="text-xs text-slate-400 text-center py-3 border border-dashed border-slate-200 rounded-xl">
-                    Gõ tên hoặc mã sản phẩm vào ô trên để hiện gợi ý (đang ẩn ${state.products.length.toLocaleString('vi-VN')} SP cho gọn màn hình).
-                  </div>
-                ` : suggestedProducts.length === 0 ? `
-                  <div class="text-xs text-slate-500 text-center py-4">Không tìm thấy sản phẩm nào khớp với "<b>${posSearch}</b>".</div>
-                ` : `
-                  <div class="divide-y divide-slate-100 max-h-80 overflow-y-auto border border-slate-100 rounded-xl">
-                    ${suggestedProducts.map(p => {
-                      const stock = getProductStock(p);
-                      const inCartItem = posCart.find(c => c.productId === p.id);
-                      const inCartQty = inCartItem ? inCartItem.qty : 0;
-                      return `
-                        <div class="p-3 flex items-center justify-between gap-3 hover:bg-slate-50">
-                          <div class="min-w-0">
-                            <div class="font-semibold text-sm text-slate-900 truncate">${p.name}</div>
-                            <div class="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
-                              <span class="font-mono">${p.sku}</span>
-                              <span>·</span>
-                              <span class="${stock === 0 ? 'text-rose-600 font-semibold' : 'text-emerald-600 font-semibold'}">Tồn: ${stock}</span>
-                              <span>·</span>
-                              <span class="font-bold text-indigo-700">${p.sellPrice ? fmtVND(p.sellPrice) : 'Nhập giá'}</span>
-                            </div>
-                          </div>
-                          <button data-pid="${p.id}" ${stock === 0 ? 'disabled' : ''} class="pos-add-btn px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 ${stock === 0 ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700'}">
-                            ${p.hasSerial ? (inCartQty ? `Đã chọn ${inCartQty}` : 'Chọn Serial') : (inCartQty ? `+1 (${inCartQty})` : '+ Thêm')}
-                          </button>
-                        </div>
-                      `;
-                    }).join('')}
-                  </div>
-                `}
+                <div id="posSuggestWrap"></div>
               </div>
             </div>
 
@@ -2088,16 +2068,79 @@ function jsonOut(obj) {
         document.getElementById('closeScannerBtn').onclick = () => { oldClose(); renderPOS(container); lucide.createIcons(); };
       });
 
+      const renderPOSSuggestWrap = () => {
+        const wrap = document.getElementById('posSuggestWrap');
+        if (!wrap) return;
+        const qNow = posSearch.trim().toLowerCase();
+        const sugs = qNow ? state.products.filter(p => {
+          const matchSearch = fuzzyMatch(`${p.name} ${p.sku}`, posSearch);
+          const matchCat = posCategoryFilter === 'all' || (posCategoryFilter === 'serial' && p.hasSerial) || (posCategoryFilter === 'noserial' && !p.hasSerial);
+          return matchSearch && matchCat;
+        }).slice(0, 15) : [];
+        if (!qNow) {
+          wrap.innerHTML = `<div class="text-xs text-slate-400 text-center py-3 border border-dashed border-slate-200 rounded-xl">Gõ tên hoặc mã sản phẩm vào ô trên để hiện gợi ý (đang ẩn ${state.products.length.toLocaleString('vi-VN')} SP cho gọn màn hình).</div>`;
+          return;
+        }
+        if (sugs.length === 0) {
+          wrap.innerHTML = `<div class="text-xs text-slate-500 text-center py-4">Không tìm thấy sản phẩm nào khớp với "<b>${escapeHtml(posSearch)}</b>".</div>`;
+          return;
+        }
+        wrap.innerHTML = `
+          <div class="divide-y divide-slate-100 max-h-80 overflow-y-auto border border-slate-100 rounded-xl">
+            ${sugs.map(p => {
+              const stock = getProductStock(p);
+              const inCartItem = posCart.find(c => c.productId === p.id);
+              const inCartQty = inCartItem ? inCartItem.qty : 0;
+              return `
+                <div class="p-3 flex items-center justify-between gap-3 hover:bg-slate-50">
+                  <div class="min-w-0">
+                    <div class="font-semibold text-sm text-slate-900 truncate">${p.name}</div>
+                    <div class="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                      <span class="font-mono text-slate-600">${p.sku}</span>
+                      <span>·</span>
+                      <span class="${stock > 0 ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}">Tồn: ${stock}</span>
+                      <span>·</span>
+                      <span class="font-bold text-indigo-700">${p.sellPrice ? fmtVND(p.sellPrice) : 'Nhập giá khi bán'}</span>
+                    </div>
+                  </div>
+                  <button type="button" data-pid="${p.id}" ${stock <= 0 ? 'disabled' : ''} class="pos-add-btn shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold ${stock > 0 ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}">
+                    ${inCartQty > 0 ? `Đã chọn (${inCartQty})` : '+ Thêm'}
+                  </button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+        wrap.querySelectorAll('.pos-add-btn').forEach(b => {
+          b.addEventListener('click', () => {
+            const pid = b.dataset.pid;
+            const prod = state.products.find(p => p.id === pid);
+            if (!prod) return;
+            if (prod.hasSerial) {
+              openSerialPickerModal(prod);
+            } else {
+              const stock = getProductStock(prod);
+              const existing = posCart.find(c => c.productId === pid);
+              if (existing) {
+                if (existing.qty >= stock) { showToast('Đã đạt tối đa tồn kho!', 'warning'); return; }
+                existing.qty += 1;
+              } else {
+                posCart.push({ productId: prod.id, qty: 1, serials: [], customPrice: prod.sellPrice });
+              }
+              renderPOS(container);
+              lucide.createIcons();
+            }
+          });
+        });
+      };
+      renderPOSSuggestWrap();
+
       const searchEl = document.getElementById('posSearchInput');
-      searchEl.addEventListener('input', (e) => {
+      searchEl.addEventListener('input', debounce((e) => {
         posSearch = e.target.value;
         posPage = 1;
-        renderPOS(container);
-        lucide.createIcons();
-        const el = document.getElementById('posSearchInput');
-        el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
-      });
+        renderPOSSuggestWrap();
+      }, 120));
 
       container.querySelectorAll('.pos-filter-btn').forEach(b => {
         b.addEventListener('click', () => { posCategoryFilter = b.dataset.filter; posPage = 1; renderPOS(container); lucide.createIcons(); });
@@ -2138,7 +2181,7 @@ function jsonOut(obj) {
             const cd = String(c.phone || '').replace(/\D/g, '');
             return cd && (cd === digits || (digits.length >= 8 && cd.endsWith(digits)));
           });
-          if (matched) {
+          if (matched && posCustomerId !== matched.id) {
             posCustomerId = matched.id;
             renderPOS(container);
             lucide.createIcons();
@@ -2636,17 +2679,6 @@ function jsonOut(obj) {
 
     function renderInventoryProducts(el) {
       const role = getRole();
-      const q = invSearch.trim().toLowerCase();
-      const filtered = state.products.filter(p => {
-        const mSearch = !q || fuzzyMatch(`${p.name} ${p.sku}`, invSearch);
-        const stock = getProductStock(p);
-        const mType = invTypeFilter === 'all' || (invTypeFilter === 'serial' && p.hasSerial) || (invTypeFilter === 'noserial' && !p.hasSerial) || (invTypeFilter === 'low' && stock > 0 && stock <= p.minStock) || (invTypeFilter === 'instock' && stock > 0);
-        return mSearch && mType;
-      });
-      const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-      if (invPage > totalPages) invPage = 1;
-      const paged = filtered.slice((invPage - 1) * PAGE_SIZE, invPage * PAGE_SIZE);
-
       el.innerHTML = `
         <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           <div class="p-4 border-b border-slate-200 flex flex-col sm:flex-row gap-3 justify-between">
@@ -2665,7 +2697,24 @@ function jsonOut(obj) {
             </div>
           </div>
 
-          <div class="overflow-x-auto">
+          <div id="invResultsWrap"></div>
+        </div>
+      `;
+
+      const renderInvResults = () => {
+        const wrap = document.getElementById('invResultsWrap');
+        if (!wrap) return;
+        const q = invSearch.trim().toLowerCase();
+        const filtered = state.products.filter(p => {
+          const mSearch = !q || fuzzyMatch(`${p.name} ${p.sku}`, invSearch);
+          const stock = getProductStock(p);
+          const mType = invTypeFilter === 'all' || (invTypeFilter === 'serial' && p.hasSerial) || (invTypeFilter === 'noserial' && !p.hasSerial) || (invTypeFilter === 'low' && stock > 0 && stock <= p.minStock) || (invTypeFilter === 'instock' && stock > 0);
+          return mSearch && mType;
+        });
+        const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+        if (invPage > totalPages) invPage = 1;
+        const paged = filtered.slice((invPage - 1) * PAGE_SIZE, invPage * PAGE_SIZE);
+        wrap.innerHTML = `<div class="overflow-x-auto">
             <table class="w-full text-sm text-left">
               <thead class="bg-slate-50 text-slate-500 text-xs uppercase border-b border-slate-200">
                 <tr>
@@ -2714,29 +2763,11 @@ function jsonOut(obj) {
               </tbody>
             </table>
           </div>
-          ${renderPagination(filtered.length, invPage, 'inv-page-btn')}
-        </div>
-      `;
-
-      const sInput = document.getElementById('invSearchInput');
-      sInput.addEventListener('input', (e) => {
-        invSearch = e.target.value;
-        invPage = 1;
-        renderInventoryProducts(el);
-        lucide.createIcons();
-        const el2 = document.getElementById('invSearchInput');
-        el2.focus();
-        el2.setSelectionRange(el2.value.length, el2.value.length);
-      });
-
-      el.querySelectorAll('.inv-filter-btn').forEach(b => {
-        b.addEventListener('click', () => { invTypeFilter = b.dataset.f; invPage = 1; renderInventoryProducts(el); lucide.createIcons(); });
-      });
-      el.querySelectorAll('.inv-page-btn').forEach(b => {
-        b.addEventListener('click', () => { invPage = Number(b.dataset.page); renderInventoryProducts(el); lucide.createIcons(); });
-      });
-
-      el.querySelectorAll('.view-prod-detail-btn').forEach(b => {
+          ${renderPagination(filtered.length, invPage, 'inv-page-btn')}`;
+        wrap.querySelectorAll('.inv-page-btn').forEach(b => {
+          b.addEventListener('click', () => { invPage = Number(b.dataset.page); renderInvResults(); });
+        });
+wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         b.addEventListener('click', () => {
           const p = state.products.find(x => x.id === b.dataset.pid);
           if (!p) return;
@@ -2795,7 +2826,7 @@ function jsonOut(obj) {
         });
       });
 
-      el.querySelectorAll('.edit-price-btn').forEach(b => {
+      wrap.querySelectorAll('.edit-price-btn').forEach(b => {
         b.addEventListener('click', () => {
           const p = state.products.find(x => x.id === b.dataset.pid);
           if (!p) return;
@@ -2854,7 +2885,7 @@ function jsonOut(obj) {
         });
       });
 
-      el.querySelectorAll('.view-serials-btn').forEach(b => {
+      wrap.querySelectorAll('.view-serials-btn').forEach(b => {
         b.addEventListener('click', () => {
           const p = state.products.find(x => x.id === b.dataset.pid);
           if (!p) return;
@@ -2887,24 +2918,26 @@ function jsonOut(obj) {
           document.getElementById('closeSerialListBtn').onclick = closeModal;
         });
       });
-    }
+      };
+      renderInvResults();
 
+      const sInput = document.getElementById('invSearchInput');
+      sInput.addEventListener('input', debounce((e) => {
+        invSearch = e.target.value;
+        invPage = 1;
+        renderInvResults();
+      }, 120));
+
+      el.querySelectorAll('.inv-filter-btn').forEach(b => {
+        b.addEventListener('click', () => { invTypeFilter = b.dataset.f; invPage = 1; renderInventoryProducts(el); lucide.createIcons(); });
+      });
+    }
     function renderInventoryAudit(el) {
       const role = getRole();
       if (!role.canStockIn) {
         el.innerHTML = `<div class="bg-white rounded-2xl p-8 border border-slate-200 text-center text-sm text-slate-500">Vai trò <b>${role.short}</b> không có quyền kiểm kê điều chỉnh kho.</div>`;
         return;
       }
-
-      const aq = auditSearch.trim();
-      const inStockProducts = state.products.filter(p => {
-        const hasMatch = !aq || fuzzyMatch(`${p.name} ${p.sku}`, aq) || (p.serials || []).some(s => fuzzyMatch(s.code, aq));
-        if (!hasMatch) return false;
-        return aq ? true : (getProductStock(p) > 0 || auditActualMap[p.id] !== undefined);
-      });
-      const totalPages = Math.max(1, Math.ceil(inStockProducts.length / PAGE_SIZE));
-      if (auditPage > totalPages) auditPage = 1;
-      const paged = inStockProducts.slice((auditPage - 1) * PAGE_SIZE, auditPage * PAGE_SIZE);
 
       el.innerHTML = `
         <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
@@ -2928,7 +2961,23 @@ function jsonOut(obj) {
               </button>
             </div>
           </div>
-          <div class="overflow-x-auto">
+          <div id="auditResultsWrap"></div>
+        </div>
+      `;
+
+      const renderAuditResults = () => {
+        const wrap = document.getElementById('auditResultsWrap');
+        if (!wrap) return;
+        const aq = auditSearch.trim();
+        const inStockProducts = state.products.filter(p => {
+          const hasMatch = !aq || fuzzyMatch(`${p.name} ${p.sku}`, aq) || (p.serials || []).some(s => fuzzyMatch(s.code, aq));
+          if (!hasMatch) return false;
+          return aq ? true : (getProductStock(p) > 0 || auditActualMap[p.id] !== undefined);
+        });
+        const totalPages = Math.max(1, Math.ceil(inStockProducts.length / PAGE_SIZE));
+        if (auditPage > totalPages) auditPage = 1;
+        const paged = inStockProducts.slice((auditPage - 1) * PAGE_SIZE, auditPage * PAGE_SIZE);
+        wrap.innerHTML = `<div class="overflow-x-auto">
             <table class="w-full text-sm text-left">
               <thead class="bg-slate-50 text-slate-500 text-xs uppercase border-b border-slate-200">
                 <tr>
@@ -2971,20 +3020,25 @@ function jsonOut(obj) {
               </tbody>
             </table>
           </div>
-          ${renderPagination(inStockProducts.length, auditPage, 'audit-page-btn')}
-        </div>
-      `;
+          ${renderPagination(inStockProducts.length, auditPage, 'audit-page-btn')}`;
+        wrap.querySelectorAll('.audit-qty-input').forEach(inp => {
+          inp.addEventListener('change', (e) => {
+            auditActualMap[inp.dataset.pid] = Math.max(0, Number(e.target.value) || 0);
+            renderAuditResults();
+          });
+        });
+        wrap.querySelectorAll('.audit-page-btn').forEach(b => {
+          b.addEventListener('click', () => { auditPage = Number(b.dataset.page); renderAuditResults(); });
+        });
+      };
+      renderAuditResults();
 
       const audIn = document.getElementById('auditSearchInput');
-      audIn.addEventListener('input', (e) => {
+      audIn.addEventListener('input', debounce((e) => {
         auditSearch = e.target.value;
         auditPage = 1;
-        renderInventoryAudit(el);
-        lucide.createIcons();
-        const a2 = document.getElementById('auditSearchInput');
-        a2.focus();
-        a2.setSelectionRange(a2.value.length, a2.value.length);
-      });
+        renderAuditResults();
+      }, 120));
       document.getElementById('auditCamScanBtn').onclick = () => {
         openCameraScannerModal({
           title: 'Quét mã kiểm kê kho',
@@ -2998,16 +3052,7 @@ function jsonOut(obj) {
         });
       };
 
-      el.querySelectorAll('.audit-qty-input').forEach(inp => {
-        inp.addEventListener('change', (e) => {
-          auditActualMap[inp.dataset.pid] = Math.max(0, Number(e.target.value) || 0);
-          renderInventoryAudit(el);
-          lucide.createIcons();
-        });
-      });
-      el.querySelectorAll('.audit-page-btn').forEach(b => {
-        b.addEventListener('click', () => { auditPage = Number(b.dataset.page); renderInventoryAudit(el); lucide.createIcons(); });
-      });
+
 
       document.getElementById('saveAuditBtn').addEventListener('click', () => {
         let adjusted = 0;
@@ -4558,16 +4603,6 @@ function jsonOut(obj) {
     }
 
     function renderOrders(container) {
-      const q = orderSearch.trim().toLowerCase();
-      const filtered = state.orders.filter(o => {
-        const mFilter = orderFilter === 'all' || (orderFilter === 'debt' && o.total > o.paidAmount) || (orderFilter === 'paid' && o.total <= o.paidAmount);
-        const mSearch = !q || fuzzyMatch(`${o.id} ${o.customerName} ${o.phone || ''} ${o.note || ''}`, q);
-        return mFilter && mSearch;
-      });
-      const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-      if (orderPage > totalPages) orderPage = 1;
-      const paged = filtered.slice((orderPage - 1) * PAGE_SIZE, orderPage * PAGE_SIZE);
-
       container.innerHTML = `
         <div class="space-y-4">
           <div class="flex flex-col sm:flex-row gap-3 justify-between">
@@ -4585,7 +4620,24 @@ function jsonOut(obj) {
           </div>
 
           <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div class="overflow-x-auto">
+            <div id="ordersResultsWrap"></div>
+          </div>
+        </div>
+      `;
+
+      const renderOrdersResults = () => {
+        const wrap = document.getElementById('ordersResultsWrap');
+        if (!wrap) return;
+        const q = orderSearch.trim().toLowerCase();
+        const filtered = state.orders.filter(o => {
+          const mFilter = orderFilter === 'all' || (orderFilter === 'debt' && o.total > o.paidAmount) || (orderFilter === 'paid' && o.total <= o.paidAmount);
+          const mSearch = !q || fuzzyMatch(`${o.id} ${o.customerName} ${o.phone || ''} ${o.note || ''}`, q);
+          return mFilter && mSearch;
+        });
+        const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+        if (orderPage > totalPages) orderPage = 1;
+        const paged = filtered.slice((orderPage - 1) * PAGE_SIZE, orderPage * PAGE_SIZE);
+        wrap.innerHTML = `<div class="overflow-x-auto">
               <table class="w-full text-sm text-left">
                 <thead class="bg-slate-50 text-slate-500 text-xs uppercase border-b border-slate-200">
                   <tr>
@@ -4630,38 +4682,20 @@ function jsonOut(obj) {
                 </tbody>
               </table>
             </div>
-            ${renderPagination(filtered.length, orderPage, 'ord-page-btn')}
-          </div>
-        </div>
-      `;
-
-      const oSearch = document.getElementById('orderSearchInput');
-      oSearch.addEventListener('input', (e) => {
-        orderSearch = e.target.value;
-        orderPage = 1;
-        renderOrders(container);
-        lucide.createIcons();
-        const el2 = document.getElementById('orderSearchInput');
-        el2.focus();
-        el2.setSelectionRange(el2.value.length, el2.value.length);
-      });
-
-      container.querySelectorAll('.ord-filter-btn').forEach(b => {
-        b.addEventListener('click', () => { orderFilter = b.dataset.f; orderPage = 1; renderOrders(container); lucide.createIcons(); });
-      });
-      container.querySelectorAll('.ord-page-btn').forEach(b => {
-        b.addEventListener('click', () => { orderPage = Number(b.dataset.page); renderOrders(container); lucide.createIcons(); });
-      });
-      container.querySelectorAll('.view-inv-btn').forEach(b => {
+            ${renderPagination(filtered.length, orderPage, 'ord-page-btn')}`;
+        wrap.querySelectorAll('.ord-page-btn').forEach(b => {
+          b.addEventListener('click', () => { orderPage = Number(b.dataset.page); renderOrdersResults(); });
+        });
+wrap.querySelectorAll('.view-inv-btn').forEach(b => {
         b.addEventListener('click', () => {
           const o = state.orders.find(x => x.id === b.dataset.oid);
           if (o) openInvoiceModal(o);
         });
       });
-      container.querySelectorAll('.edit-ord-btn').forEach(b => {
+      wrap.querySelectorAll('.edit-ord-btn').forEach(b => {
         b.addEventListener('click', () => openEditOrderModal(b.dataset.oid));
       });
-      container.querySelectorAll('.collect-debt-btn').forEach(b => {
+      wrap.querySelectorAll('.collect-debt-btn').forEach(b => {
         b.addEventListener('click', () => {
           const o = state.orders.find(x => x.id === b.dataset.oid);
           if (!o) return;
@@ -4698,9 +4732,40 @@ function jsonOut(obj) {
           };
         });
       });
-    }
+      };
+      renderOrdersResults();
 
+      const oSearch = document.getElementById('orderSearchInput');
+      oSearch.addEventListener('input', debounce((e) => {
+        orderSearch = e.target.value;
+        orderPage = 1;
+        renderOrdersResults();
+      }, 120));
+
+      container.querySelectorAll('.ord-filter-btn').forEach(b => {
+        b.addEventListener('click', () => { orderFilter = b.dataset.f; orderPage = 1; renderOrders(container); lucide.createIcons(); });
+      });
+    }
     function renderWarranty(container) {
+      container.innerHTML = `
+        <div class="space-y-4">
+          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs">
+            <label class="block text-sm font-bold text-slate-900 mb-2">Tra cứu bảo hành điện tử (${state.orders.length.toLocaleString('vi-VN')} đơn hàng lịch sử)</label>
+            <div class="relative max-w-xl">
+              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+              <input id="warrantyInput" type="text" value="${warrantyQuery}" placeholder="Nhập SĐT (VD: 0848686767), mã Serial, tên khách hoặc tên SP..." class="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div id="warrantyResultsWrap"></div>
+          </div>
+        </div>
+      `;
+
+      const renderWarrantyResults = () => {
+        const wrap = document.getElementById('warrantyResultsWrap');
+        if (!wrap) return;
       const q = warrantyQuery.trim().toLowerCase();
       const results = [];
       const today = new Date();
@@ -4745,18 +4810,8 @@ function jsonOut(obj) {
       if (warrantyPage > totalPages) warrantyPage = 1;
       const paged = results.slice((warrantyPage - 1) * PAGE_SIZE, warrantyPage * PAGE_SIZE);
 
-      container.innerHTML = `
-        <div class="space-y-4">
-          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs">
-            <label class="block text-sm font-bold text-slate-900 mb-2">Tra cứu bảo hành điện tử (${state.orders.length.toLocaleString('vi-VN')} đơn hàng lịch sử)</label>
-            <div class="relative max-w-xl">
-              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-              <input id="warrantyInput" type="text" value="${warrantyQuery}" placeholder="Nhập SĐT (VD: 0848686767), mã Serial, tên khách hoặc tên SP..." class="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            </div>
-          </div>
 
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div class="overflow-x-auto">
+        wrap.innerHTML = `<div class="overflow-x-auto">
               <table class="w-full text-sm text-left">
                 <thead class="bg-slate-50 text-slate-500 text-xs uppercase border-b border-slate-200">
                   <tr>
@@ -4799,33 +4854,22 @@ function jsonOut(obj) {
                 </tbody>
               </table>
             </div>
-            ${renderPagination(results.length, warrantyPage, 'war-page-btn')}
-          </div>
-        </div>
-      `;
+            ${renderPagination(results.length, warrantyPage, 'war-page-btn')}`;
+        wrap.querySelectorAll('.war-page-btn').forEach(b => {
+          b.addEventListener('click', () => { warrantyPage = Number(b.dataset.page); renderWarrantyResults(); });
+        });
+      };
+      renderWarrantyResults();
 
       const wIn = document.getElementById('warrantyInput');
-      wIn.addEventListener('input', (e) => {
+      wIn.addEventListener('input', debounce((e) => {
         warrantyQuery = e.target.value;
         warrantyPage = 1;
-        renderWarranty(container);
-        lucide.createIcons();
-        const el2 = document.getElementById('warrantyInput');
-        el2.focus();
-        el2.setSelectionRange(el2.value.length, el2.value.length);
-      });
-      container.querySelectorAll('.war-page-btn').forEach(b => {
-        b.addEventListener('click', () => { warrantyPage = Number(b.dataset.page); renderWarranty(container); lucide.createIcons(); });
-      });
+        renderWarrantyResults();
+      }, 120));
     }
 
     function renderCRM(container) {
-      const q = crmSearch.trim().toLowerCase();
-      const filteredCust = state.customers.filter(c => !q || fuzzyMatch(`${c.name} ${c.phone || ''}`, crmSearch) || (c.address || '').toLowerCase().includes(q));
-      const totalPages = Math.max(1, Math.ceil(filteredCust.length / PAGE_SIZE));
-      if (crmPage > totalPages) crmPage = 1;
-      const pagedCust = filteredCust.slice((crmPage - 1) * PAGE_SIZE, crmPage * PAGE_SIZE);
-
       container.innerHTML = `
         <div class="space-y-4">
           <div class="flex items-center justify-between flex-wrap gap-3">
@@ -4834,7 +4878,20 @@ function jsonOut(obj) {
               <button data-sub="suppliers" class="crm-sub-btn px-4 py-2 rounded-lg text-xs font-semibold ${crmSubTab === 'suppliers' ? 'bg-indigo-600 text-white' : 'text-slate-600'}">Nhà cung cấp (${state.suppliers.length})</button>
             </div>
             <div class="flex items-center gap-2">
-              ${crmSubTab === 'customers' ? `<input id="crmSearchInput" type="text" value="${crmSearch}" placeholder="Tìm tên, SĐT, địa chỉ..." class="text-sm bg-white border border-slate-200 rounded-xl px-3 py-2 w-56">` : ''}
+                          <div id="crmResultsWrap"></div>
+          </div>
+        </div>
+      `;
+
+      const renderCRMResults = () => {
+        const wrap = document.getElementById('crmResultsWrap');
+        if (!wrap) return;
+        const q = crmSearch.trim().toLowerCase();
+        const filteredCust = state.customers.filter(c => !q || fuzzyMatch(`${c.name} ${c.phone || ''}`, crmSearch) || (c.address || '').toLowerCase().includes(q));
+        const totalPages = Math.max(1, Math.ceil(filteredCust.length / PAGE_SIZE));
+        if (crmPage > totalPages) crmPage = 1;
+        const pagedCust = filteredCust.slice((crmPage - 1) * PAGE_SIZE, crmPage * PAGE_SIZE);
+        wrap.innerHTML = `${crmSubTab === 'customers' ? `<input id="crmSearchInput" type="text" value="${crmSearch}" placeholder="Tìm tên, SĐT, địa chỉ..." class="text-sm bg-white border border-slate-200 rounded-xl px-3 py-2 w-56">` : ''}
               ${crmSubTab === 'customers' ? `<button id="addCustCrmBtn" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 inline-flex items-center gap-1.5"><i data-lucide="user-plus" class="w-4 h-4"></i> Thêm khách</button>` : ''}
             </div>
           </div>
@@ -4896,33 +4953,11 @@ function jsonOut(obj) {
                 </table>
               </div>
             `}
-          </div>
-        </div>
-      `;
-
-      const cs = document.getElementById('crmSearchInput');
-      if (cs) {
-        cs.addEventListener('input', (e) => {
-          crmSearch = e.target.value;
-          crmPage = 1;
-          renderCRM(container);
-          lucide.createIcons();
-          const el2 = document.getElementById('crmSearchInput');
-          el2.focus();
-          el2.setSelectionRange(el2.value.length, el2.value.length);
+`;
+        wrap.querySelectorAll('.crm-page-btn').forEach(b => {
+          b.addEventListener('click', () => { crmPage = Number(b.dataset.page); renderCRMResults(); });
         });
-      }
-
-      container.querySelectorAll('.crm-sub-btn').forEach(b => {
-        b.addEventListener('click', () => { crmSubTab = b.dataset.sub; renderCRM(container); lucide.createIcons(); });
-      });
-      container.querySelectorAll('.crm-page-btn').forEach(b => {
-        b.addEventListener('click', () => { crmPage = Number(b.dataset.page); renderCRM(container); lucide.createIcons(); });
-      });
-      const addCustBtn = document.getElementById('addCustCrmBtn');
-      if (addCustBtn) addCustBtn.addEventListener('click', openAddCustomerModal);
-
-      container.querySelectorAll('.pay-sup-btn').forEach(b => {
+wrap.querySelectorAll('.pay-sup-btn').forEach(b => {
         b.addEventListener('click', () => {
           const sup = state.suppliers.find(s => s.id === b.dataset.sid);
           if (!sup) return;
@@ -4953,8 +4988,24 @@ function jsonOut(obj) {
           };
         });
       });
-    }
+      };
+      renderCRMResults();
 
+      const cs = document.getElementById('crmSearchInput');
+      if (cs) {
+        cs.addEventListener('input', debounce((e) => {
+          crmSearch = e.target.value;
+          crmPage = 1;
+          renderCRMResults();
+        }, 120));
+      }
+
+      container.querySelectorAll('.crm-sub-btn').forEach(b => {
+        b.addEventListener('click', () => { crmSubTab = b.dataset.sub; renderCRM(container); lucide.createIcons(); });
+      });
+      const addCustBtn = document.getElementById('addCustCrmBtn');
+      if (addCustBtn) addCustBtn.addEventListener('click', openAddCustomerModal);
+    }
     function openAddCustomerModal() {
       openModal({
         title: 'Thêm khách hàng mới',
