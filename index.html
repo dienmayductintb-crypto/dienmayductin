@@ -650,7 +650,19 @@
     function applyCloudEvent(ev) {
       if (!ev || !ev.txId || !state) return false;
       state.cloudSync = state.cloudSync || { apiUrl: getSheetApiUrl(), lastSeq: 0, appliedTxIds: [] };
-      if (state.cloudSync.appliedTxIds.includes(ev.txId)) return false;
+      const alreadyApplied = state.cloudSync.appliedTxIds.includes(ev.txId);
+      if (alreadyApplied) {
+        if (ev.type === 'add_product' && ev.payload && ev.payload.product && ev.payload.product.sku) {
+          const missKey = normSkuKey(ev.payload.product.sku);
+          if (missKey && !state.products.some(x => normSkuKey(x.sku) === missKey)) {
+            // Re-apply dropped add_product caused by prior ID collision
+          } else {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      }
       const p = ev.payload || {};
 
       if (ev.type === 'sale' && p.order) {
@@ -751,8 +763,13 @@
         const ord = state.orders.find(o => o.id === p.orderId);
         if (ord) ord.paidAmount = Math.min(ord.total, p.paidAmount);
       } else if (ev.type === 'add_product' && p.product) {
-        if (!state.products.some(x => x.id === p.product.id || x.sku === p.product.sku)) {
-          state.products.unshift(p.product);
+        const incKey = normSkuKey(p.product.sku);
+        if (!state.products.some(x => (incKey && normSkuKey(x.sku) === incKey) || (x.sku && x.sku === p.product.sku))) {
+          const prodToAdd = { ...p.product };
+          if (state.products.some(x => x.id === prodToAdd.id)) {
+            prodToAdd.id = 'SP-' + (incKey ? incKey.toUpperCase().slice(0, 12) : Date.now().toString(36).toUpperCase()) + '-' + ev.txId.slice(-4).toUpperCase();
+          }
+          state.products.unshift(prodToAdd);
         }
       } else if (ev.type === 'add_customer' && p.customer) {
         if (!state.customers.some(x => x.id === p.customer.id)) {
@@ -855,7 +872,7 @@
         }
       }
 
-      state.cloudSync.appliedTxIds.push(ev.txId);
+      if (!alreadyApplied) state.cloudSync.appliedTxIds.push(ev.txId);
       if (state.cloudSync.appliedTxIds.length > 2000) state.cloudSync.appliedTxIds = state.cloudSync.appliedTxIds.slice(-2000);
       return true;
     }
@@ -4836,7 +4853,7 @@ Toàn bộ tồn kho, Serial, đơn hàng & phiếu nhập sẽ được chuyể
         }
 
         const newP = {
-          id: 'SP' + String(state.products.length + 1).padStart(4, '0'),
+          id: 'SP-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 5).toUpperCase(),
           sku, name, brand: '',
           category: hasSerial ? 'Điện máy' : 'Gia dụng',
           hasSerial,
