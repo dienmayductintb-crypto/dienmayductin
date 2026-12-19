@@ -346,10 +346,119 @@
       if (!c) return null;
       return impDraftItems.find(it => (it.serials || []).some(s => s.toLowerCase() === c)) || null;
     }
-    function findExistingSkuProduct(sku) {
-      const k = String(sku || '').trim().toLowerCase();
+    function normSkuKey(sku) {
+      return String(sku || '').toLowerCase().replace(/[\s\-_/]+/g, '').trim();
+    }
+    function findExistingSkuProduct(sku, excludeId = '') {
+      const k = normSkuKey(sku);
       if (!k) return null;
-      return state.products.find(pr => String(pr.sku || '').trim().toLowerCase() === k) || null;
+      return state.products.find(pr => pr.id !== excludeId && normSkuKey(pr.sku) === k) || null;
+    }
+    function findDuplicateSkuGroups() {
+      const map = new Map();
+      (state.products || []).forEach(p => {
+        const k = normSkuKey(p.sku);
+        if (!k) return;
+        if (!map.has(k)) map.set(k, []);
+        map.get(k).push(p);
+      });
+      const groups = [];
+      map.forEach((items, key) => {
+        if (items.length > 1) groups.push({ key, items });
+      });
+      return groups;
+    }
+    function countProductReferences(prodId, sku) {
+      let ordCount = 0, impCount = 0;
+      (state.orders || []).forEach(o => {
+        if ((o.items || []).some(it => it.productId === prodId || (sku && it.sku === sku))) ordCount++;
+      });
+      (state.imports || []).forEach(imp => {
+        if ((imp.items || []).some(it => it.productId === prodId || (sku && it.sku === sku))) impCount++;
+      });
+      return { ordCount, impCount };
+    }
+    function mergeProductsCore(keepId, dropIds) {
+      const keep = state.products.find(p => p.id === keepId);
+      if (!keep) return null;
+      const drops = (dropIds || []).filter(id => id && id !== keepId).map(id => state.products.find(p => p.id === id)).filter(Boolean);
+      if (drops.length === 0) return null;
+
+      let movedSerials = 0;
+      let movedStock = 0;
+      let movedOrders = 0;
+      let movedImports = 0;
+
+      const keepSerSet = new Set((keep.serials || []).map(s => String(s.code || '').trim().toLowerCase()));
+      keep.serials = Array.isArray(keep.serials) ? keep.serials : [];
+      keep.importHistory = Array.isArray(keep.importHistory) ? keep.importHistory : [];
+
+      const dropIdSet = new Set(drops.map(d => d.id));
+      const dropSkuSet = new Set(drops.map(d => String(d.sku || '').trim()).filter(Boolean));
+
+      drops.forEach(d => {
+        if (keep.hasSerial) {
+          if (d.hasSerial && Array.isArray(d.serials)) {
+            d.serials.forEach(s => {
+              const sk = String(s.code || '').trim().toLowerCase();
+              if (sk && !keepSerSet.has(sk)) {
+                keep.serials.push(s);
+                keepSerSet.add(sk);
+                movedSerials++;
+              }
+            });
+          } else {
+            movedStock += Number(d.stock) || 0;
+          }
+        } else {
+          const addQty = d.hasSerial ? (Array.isArray(d.serials) ? d.serials.length : 0) : (Number(d.stock) || 0);
+          keep.stock = (Number(keep.stock) || 0) + addQty;
+          movedStock += addQty;
+        }
+        if ((!keep.costPrice || keep.costPrice <= 0) && (d.costPrice || 0) > 0) keep.costPrice = d.costPrice;
+        if ((!keep.sellPrice || keep.sellPrice <= 0) && (d.sellPrice || 0) > 0) keep.sellPrice = d.sellPrice;
+        if (Array.isArray(d.importHistory) && d.importHistory.length) {
+          keep.importHistory = keep.importHistory.concat(d.importHistory);
+        }
+      });
+
+      if (keep.importHistory.length > 1) {
+        keep.importHistory.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+      }
+
+      const remapItem = (it) => {
+        if (dropIdSet.has(it.productId) || (it.sku && dropSkuSet.has(String(it.sku).trim()))) {
+          it.productId = keep.id;
+          it.sku = keep.sku;
+          it.name = keep.name;
+          it.warrantyMonths = Number(keep.warrantyMonths ?? it.warrantyMonths ?? 12);
+          return true;
+        }
+        return false;
+      };
+
+      (state.orders || []).forEach(o => {
+        let hit = false;
+        (o.items || []).forEach(it => { if (remapItem(it)) hit = true; });
+        if (hit) movedOrders++;
+      });
+      (state.imports || []).forEach(imp => {
+        let hit = false;
+        (imp.items || []).forEach(it => { if (remapItem(it)) hit = true; });
+        (imp.returns || []).forEach(r => {
+          (r.items || []).forEach(it => { if (remapItem(it)) hit = true; });
+        });
+        if (hit) movedImports++;
+      });
+      if (typeof impDraftItems !== 'undefined' && Array.isArray(impDraftItems)) {
+        impDraftItems.forEach(remapItem);
+      }
+      if (typeof posDrafts !== 'undefined' && Array.isArray(posDrafts)) {
+        posDrafts.forEach(d => { (d.cart || []).forEach(remapItem); });
+      }
+
+      state.products = state.products.filter(p => !dropIdSet.has(p.id));
+      return { keep, drops, movedSerials, movedStock, movedOrders, movedImports };
     }
     function findExistingNameProduct(name, excludeId = '') {
       const n = normVN(name).replace(/\s+/g, ' ').trim();
@@ -634,6 +743,10 @@
             syncProductWarrantyAcrossRecords(prod.id, prod.sku, newW);
           }
         }
+      } else if (ev.type === 'merge_products' && p.keepId && Array.isArray(p.dropIds)) {
+        mergeProductsCore(p.keepId, p.dropIds);
+      } else if (ev.type === 'delete_product' && (p.productId || p.sku)) {
+        state.products = state.products.filter(x => x.id !== p.productId && (!p.sku || x.sku !== p.sku));
       } else if (ev.type === 'debt' && p.orderId) {
         const ord = state.orders.find(o => o.id === p.orderId);
         if (ord) ord.paidAmount = Math.min(ord.total, p.paidAmount);
@@ -2816,9 +2929,16 @@ function jsonOut(obj) {
               <button data-sub="audit" class="inv-sub-btn px-4 py-2 rounded-lg text-xs font-semibold ${invSubTab === 'audit' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}">Kiểm kê kho</button>
             </div>
             ${invSubTab === 'products' && role.canStockIn ? `
-              <button id="addProductBtn" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">
-                <i data-lucide="plus" class="w-4 h-4"></i> Thêm sản phẩm mới
-              </button>
+              <div class="flex flex-wrap items-center gap-2">
+                ${role.canAdmin ? `
+                  <button id="mergeDupProdBtn" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold hover:bg-amber-100">
+                    <i data-lucide="git-merge" class="w-4 h-4"></i> Gộp SP trùng (${findDuplicateSkuGroups().length})
+                  </button>
+                ` : ''}
+                <button id="addProductBtn" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">
+                  <i data-lucide="plus" class="w-4 h-4"></i> Thêm sản phẩm mới
+                </button>
+              </div>
             ` : ''}
           </div>
           <div id="invContent"></div>
@@ -2829,6 +2949,8 @@ function jsonOut(obj) {
         b.addEventListener('click', () => { invSubTab = b.dataset.sub; renderInventory(container); lucide.createIcons(); });
       });
 
+      const mergeBtn = document.getElementById('mergeDupProdBtn');
+      if (mergeBtn) mergeBtn.addEventListener('click', () => openMergeDuplicatesModal(container));
       const addBtn = document.getElementById('addProductBtn');
       if (addBtn) addBtn.addEventListener('click', openAddProductModal);
 
@@ -3041,11 +3163,32 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
               </div>
             `,
             footerHtml: `
+              ${getRole().canAdmin ? `<button id="deleteProdBtn" type="button" class="px-3.5 py-2 rounded-xl text-sm font-semibold bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 mr-auto">Xóa SP</button>` : ''}
               <button id="cancelEditPriceBtn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-200/70">Hủy</button>
               <button id="saveEditPriceBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Lưu thay đổi</button>
             `
           });
           document.getElementById('cancelEditPriceBtn').onclick = closeModal;
+          const delBtn = document.getElementById('deleteProdBtn');
+          if (delBtn) {
+            delBtn.onclick = () => {
+              const stk = getProductStock(p);
+              const refs = countProductReferences(p.id, p.sku);
+              if (stk > 0 || refs.ordCount > 0 || refs.impCount > 0) {
+                playBeep(false);
+                showToast(`Không thể xóa "${p.sku}" vì còn tồn ${stk} hoặc có ${refs.ordCount} đơn / ${refs.impCount} phiếu nhập. Hãy dùng "Gộp SP trùng" để chuyển dữ liệu sang mã chuẩn!`, 'error');
+                return;
+              }
+              if (!confirm(`Xác nhận xóa vĩnh viễn sản phẩm "${p.name}" (${p.sku})?`)) return;
+              state.products = state.products.filter(x => x.id !== p.id);
+              addLog('Xóa sản phẩm', `Đã xóa SP trống: ${p.name} (${p.sku})`);
+              pushCloudEvent('delete_product', { productId: p.id, sku: p.sku });
+              saveState();
+              closeModal();
+              renderAll();
+              showToast(`Đã xóa sản phẩm ${p.sku}!`);
+            };
+          }
           document.getElementById('saveEditPriceBtn').onclick = () => {
             const newName = document.getElementById('editProdNameInput').value.trim();
             const newSku = document.getElementById('editProdSkuInput').value.trim();
@@ -3057,7 +3200,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
               showToast(`Tên sản phẩm "${newName}" đã tồn tại (${dupNameProd.sku})! Không được đặt trùng tên SP đã có.`, 'error');
               return;
             }
-            const dupSkuProd = state.products.find(x => x.id !== p.id && String(x.sku || '').trim().toLowerCase() === newSku.toLowerCase());
+            const dupSkuProd = findExistingSkuProduct(newSku, p.id);
             if (dupSkuProd) {
               playBeep(false);
               showToast(`Mã sản phẩm "${newSku}" đã tồn tại ở "${dupSkuProd.name}"!`, 'error');
@@ -4447,6 +4590,100 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         renderAll();
         showToast(`Đã hoàn trả NCC phiếu ${retId} (${fmtVND(totalRefund)}) & xóa Serial khỏi kho!`);
       };
+    }
+
+    function openMergeDuplicatesModal(parentContainer) {
+      if (!getRole().canAdmin) { showToast('Chỉ Chủ cửa hàng (Admin) mới được gộp sản phẩm!', 'warning'); return; }
+      const renderMergeModal = () => {
+        const groups = findDuplicateSkuGroups();
+        const bodyHtml = `
+          <div class="space-y-4 text-sm">
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+              Hệ thống tự tìm các sản phẩm <b>trùng mã khi bỏ qua khoảng trắng / dấu gạch nối</b> (ví dụ: <code>SL3 20 RS AG+</code> và <code>SL3 20RS AG+</code>). Khi bấm <b>Gộp nhóm này</b>, toàn bộ tồn kho, Serial, hóa đơn cũ và phiếu nhập sẽ được chuyển sang mã bạn chọn giữ lại.
+            </div>
+            ${groups.length === 0 ? `
+              <div class="p-6 text-center text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl font-semibold">
+                ✓ Không còn nhóm sản phẩm nào trùng mã do khoảng trắng hoặc dấu gạch nối!
+              </div>
+            ` : `
+              <div class="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
+                ${groups.map((g, gIdx) => {
+                  const defaultKeep = [...g.items].sort((a, b) => {
+                    const ra = countProductReferences(a.id, a.sku);
+                    const rb = countProductReferences(b.id, b.sku);
+                    const sa = getProductStock(a) + ra.ordCount * 2;
+                    const sb = getProductStock(b) + rb.ordCount * 2;
+                    return sb - sa;
+                  })[0];
+                  return `
+                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-bold text-slate-700">Nhóm ${gIdx + 1}: <span class="font-mono text-indigo-700">${escapeHtml(g.key.toUpperCase())}</span> (${g.items.length} mã)</span>
+                        <button type="button" data-merge-grp="${gIdx}" class="px-3 py-1 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shrink-0">Gộp nhóm này</button>
+                      </div>
+                      <div class="space-y-1.5">
+                        ${g.items.map(it => {
+                          const stk = getProductStock(it);
+                          const refs = countProductReferences(it.id, it.sku);
+                          return `
+                            <label class="flex items-start gap-2 p-2 rounded-lg bg-white border border-slate-200 cursor-pointer hover:border-indigo-300 text-xs">
+                              <input type="radio" name="mergeKeep_${gIdx}" value="${it.id}" ${it.id === defaultKeep.id ? 'checked' : ''} class="mt-0.5">
+                              <div class="flex-1 min-w-0">
+                                <div class="font-bold text-slate-900 truncate">${escapeHtml(it.name)}</div>
+                                <div class="flex flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
+                                  <span>Mã: <b class="font-mono text-slate-800">${escapeHtml(it.sku)}</b></span>
+                                  <span>Tồn: <b class="${stk > 0 ? 'text-emerald-700' : 'text-slate-500'}">${stk}</b></span>
+                                  <span>${it.hasSerial ? 'Có Serial' : 'Không Serial'}</span>
+                                  <span>Đơn cũ: <b>${refs.ordCount}</b></span>
+                                </div>
+                              </div>
+                            </label>
+                          `;
+                        }).join('')}
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+        `;
+        openModal({
+          title: `Gộp sản phẩm trùng mã (${groups.length} nhóm)`,
+          maxWidth: 'max-w-2xl',
+          closeOnBackdrop: false,
+          bodyHtml,
+          footerHtml: `<button type="button" id="closeMergeDupBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">Đóng</button>`
+        });
+        document.getElementById('closeMergeDupBtn').onclick = () => {
+          closeModal();
+          renderInventory(parentContainer);
+          lucide.createIcons();
+        };
+        document.querySelectorAll('[data-merge-grp]').forEach(btn => {
+          btn.onclick = () => {
+            const gIdx = Number(btn.getAttribute('data-merge-grp'));
+            const g = groups[gIdx];
+            if (!g) return;
+            const checked = document.querySelector(`input[name="mergeKeep_${gIdx}"]:checked`);
+            const keepId = checked ? checked.value : g.items[0].id;
+            const dropIds = g.items.filter(x => x.id !== keepId).map(x => x.id);
+            const keepProd = g.items.find(x => x.id === keepId);
+            if (!confirm(`Gộp ${dropIds.length} mã phụ vào mã chuẩn "${keepProd.sku}"?
+
+Toàn bộ tồn kho, Serial, đơn hàng & phiếu nhập sẽ được chuyển sang mã "${keepProd.sku}".`)) return;
+            const res = mergeProductsCore(keepId, dropIds);
+            if (res) {
+              addLog('Gộp SP trùng', `Gộp ${res.drops.map(d => d.sku).join(', ')} → ${res.keep.sku} (chuyển ${res.movedOrders} đơn, ${res.movedImports} phiếu, tồn +${res.movedStock}${res.movedSerials ? `, +${res.movedSerials} Serial` : ''})`);
+              pushCloudEvent('merge_products', { keepId, dropIds });
+              saveState();
+              showToast(`Đã gộp vào "${res.keep.sku}" thành công!`);
+              renderMergeModal();
+            }
+          };
+        });
+      };
+      renderMergeModal();
     }
 
     function openAddProductModal() {
