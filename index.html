@@ -21,9 +21,48 @@
     @media (max-width: 1023px) {
       input, select, textarea { font-size: 16px !important; }
     }
+    #printMount { display: none; }
     @media print {
+      @page { size: auto; margin: 2mm; }
+      html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; width: 100% !important; color: #000 !important; }
       .no-print { display: none !important; }
-      .print-only { display: block !important; position: static !important; box-shadow: none !important; }
+      body.printing-invoice > *:not(#printMount) { display: none !important; }
+      body.printing-invoice #printMount {
+        display: block !important;
+        width: 100% !important;
+        max-width: 80mm;
+        margin: 0 auto !important;
+        padding: 2mm !important;
+        background: #fff !important;
+        color: #000 !important;
+        font-family: Arial, 'Segoe UI', sans-serif !important;
+        font-size: 11px !important;
+        line-height: 1.35 !important;
+        box-sizing: border-box !important;
+      }
+      body.printing-invoice #printMount * {
+        color: #000 !important;
+        background: transparent !important;
+        box-shadow: none !important;
+        border-color: #000 !important;
+      }
+      body.printing-invoice #printMount .inv-badge {
+        border: 1px solid #000 !important;
+        padding: 2px 6px !important;
+        font-weight: 700 !important;
+      }
+      body.printing-invoice #printMount .inv-meta {
+        display: block !important;
+        padding: 4px 0 !important;
+        border-bottom: 1px dashed #000 !important;
+        border-radius: 0 !important;
+      }
+      body.printing-invoice #printMount table { width: 100% !important; border-collapse: collapse !important; table-layout: fixed !important; }
+      body.printing-invoice #printMount th,
+      body.printing-invoice #printMount td { padding: 3px 1px !important; font-size: 10.5px !important; vertical-align: top !important; word-break: break-word !important; }
+      body.printing-invoice #printMount tr { break-inside: avoid !important; }
+      body.printing-invoice #printMount .inv-serial { font-family: monospace !important; font-size: 9.5px !important; word-break: break-all !important; }
+      body.printing-invoice #printMount .inv-total-row { font-size: 13px !important; font-weight: 800 !important; }
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: #f1f5f9; }
@@ -2598,6 +2637,34 @@ function jsonOut(obj) {
       openInvoiceModal(newOrder);
     }
 
+    function prepareInvoicePrint() {
+      const inv = document.getElementById('printableInvoice');
+      const mount = document.getElementById('printMount');
+      if (!inv || !mount) return false;
+      mount.innerHTML = inv.innerHTML;
+      document.body.classList.add('printing-invoice');
+      return true;
+    }
+    function cleanupInvoicePrint() {
+      document.body.classList.remove('printing-invoice');
+      const mount = document.getElementById('printMount');
+      if (mount) mount.innerHTML = '';
+    }
+    function printCurrentInvoice() {
+      if (!prepareInvoicePrint()) return;
+      setTimeout(() => {
+        window.print();
+        setTimeout(cleanupInvoicePrint, 500);
+      }, 60);
+    }
+    window.addEventListener('beforeprint', () => {
+      const modal = document.getElementById('modalOverlay');
+      if (modal && !modal.classList.contains('hidden') && document.getElementById('printableInvoice')) {
+        prepareInvoicePrint();
+      }
+    });
+    window.addEventListener('afterprint', cleanupInvoicePrint);
+
     function openInvoiceModal(order) {
       const cust = state.customers.find(c => c.id === order.customerId);
       const phone = order.phone || (cust ? cust.phone : 'Khách lẻ');
@@ -2611,11 +2678,11 @@ function jsonOut(obj) {
               <h2 class="text-lg font-bold uppercase text-slate-900">SIÊU THỊ ĐIỆN MÁY ĐỨC TIN</h2>
               <p class="text-xs text-slate-500">Địa chỉ: Thôn Thanh Tây, xã Đồng Châu, tỉnh Hưng Yên</p>
               <p class="text-xs text-slate-500">Điện thoại: 0979.781.726 - 0913.781.726</p>
-              <div class="mt-2 inline-block px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700">
+              <div class="inv-badge mt-2 inline-block px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700">
                 HOÁ ĐƠN BÁN LẺ & BẢO HÀNH
               </div>
             </div>
-            <div class="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl">
+            <div class="inv-meta grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl">
               <div><span class="text-slate-500">Số phiếu:</span> <b>${order.id}</b></div>
               <div><span class="text-slate-500">Ngày:</span> <b>${order.date} ${order.time || ''}</b></div>
               <div><span class="text-slate-500">Khách hàng:</span> <b>${order.customerName}</b></div>
@@ -2637,7 +2704,7 @@ function jsonOut(obj) {
                   <tr>
                     <td class="py-2 pr-2">
                       <div class="font-semibold text-slate-900">${it.name}</div>
-                      ${it.serials && it.serials.length ? `<div class="text-[11px] font-mono text-indigo-700">Serial: ${it.serials.join(', ')}</div>` : ''}
+                      ${it.serials && it.serials.length ? `<div class="inv-serial text-[11px] font-mono text-indigo-700">Serial: ${it.serials.join(', ')}</div>` : ''}
                       <div class="text-[11px] text-slate-400">Bảo hành: ${it.warrantyMonths} tháng</div>
                     </td>
                     <td class="py-2 text-center">${it.qty}</td>
@@ -2650,7 +2717,7 @@ function jsonOut(obj) {
             <div class="border-t border-slate-200 pt-3 space-y-1 text-xs">
               <div class="flex justify-between"><span>Tạm tính:</span><span>${fmtVND(order.subtotal)}</span></div>
               ${order.discount > 0 ? `<div class="flex justify-between text-emerald-600"><span>Giảm giá:</span><span>-${fmtVND(order.discount)}</span></div>` : ''}
-              <div class="flex justify-between text-base font-bold text-slate-900 pt-1"><span>TỔNG CỘNG:</span><span>${fmtVND(order.total)}</span></div>
+              <div class="inv-total-row flex justify-between text-base font-bold text-slate-900 pt-1"><span>TỔNG CỘNG:</span><span>${fmtVND(order.total)}</span></div>
               <div class="flex justify-between text-slate-600"><span>Đã thanh toán (${order.paymentMethod}):</span><span>${fmtVND(order.paidAmount)}</span></div>
               ${order.total > order.paidAmount ? `<div class="flex justify-between text-rose-600 font-bold"><span>Còn nợ:</span><span>${fmtVND(order.total - order.paidAmount)}</span></div>` : ''}
             </div>
@@ -2666,7 +2733,7 @@ function jsonOut(obj) {
         `
       });
       document.getElementById('closeInvBtn').onclick = closeModal;
-      document.getElementById('printInvBtn').onclick = () => window.print();
+      document.getElementById('printInvBtn').onclick = () => printCurrentInvoice();
       const invEditBtn = document.getElementById('invEditOrderBtn');
       if (invEditBtn) invEditBtn.onclick = () => { closeModal(); openEditOrderModal(order.id); };
     }
@@ -5790,5 +5857,6 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
       }
     });
   </script>
+  <div id="printMount" aria-hidden="true"></div>
 </body>
 </html>
