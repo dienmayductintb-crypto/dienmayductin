@@ -356,6 +356,50 @@
       if (!n) return null;
       return state.products.find(pr => pr.id !== excludeId && normVN(pr.name).replace(/\s+/g, ' ').trim() === n) || null;
     }
+    function syncProductSkuAcrossRecords(prodId, oldSku, newSku) {
+      if (!newSku || newSku === oldSku) return;
+      (state.orders || []).forEach(o => {
+        (o.items || []).forEach(it => {
+          if (it.productId === prodId || (oldSku && it.sku === oldSku)) it.sku = newSku;
+        });
+      });
+      (state.imports || []).forEach(imp => {
+        (imp.items || []).forEach(it => {
+          if (it.productId === prodId || (oldSku && it.sku === oldSku)) it.sku = newSku;
+        });
+        (imp.returns || []).forEach(r => {
+          (r.items || []).forEach(it => {
+            if (it.productId === prodId || (oldSku && it.sku === oldSku)) it.sku = newSku;
+          });
+        });
+      });
+      if (typeof impDraftItems !== 'undefined' && Array.isArray(impDraftItems)) {
+        impDraftItems.forEach(it => {
+          if (it.productId === prodId || (oldSku && it.sku === oldSku)) it.sku = newSku;
+        });
+      }
+    }
+
+    function syncProductWarrantyAcrossRecords(prodId, sku, newMonths) {
+      const m = Math.max(0, Math.round(Number(newMonths) || 0));
+      (state.orders || []).forEach(o => {
+        (o.items || []).forEach(it => {
+          if (it.productId === prodId || (sku && it.sku === sku)) {
+            it.warrantyMonths = m;
+          }
+        });
+      });
+      if (typeof posDrafts !== 'undefined' && Array.isArray(posDrafts)) {
+        posDrafts.forEach(d => {
+          (d.cart || []).forEach(it => {
+            if (it.productId === prodId || (sku && it.sku === sku)) {
+              it.warrantyMonths = m;
+            }
+          });
+        });
+      }
+    }
+
     function syncProductNameAcrossRecords(prodId, sku, newName) {
       if (!newName) return;
       (state.orders || []).forEach(o => {
@@ -558,14 +602,37 @@
           state.imports.unshift(p.imp);
         }
       } else if (ev.type === 'price' && p.productId) {
-        const prod = state.products.find(x => x.id === p.productId || x.sku === p.sku);
+        const prod = state.products.find(x => x.id === p.productId || (p.oldSku && x.sku === p.oldSku) || x.sku === p.sku);
         if (prod) {
+          const prevSku = prod.sku;
+          if (p.sku && p.sku !== prevSku) {
+            prod.sku = p.sku;
+            syncProductSkuAcrossRecords(prod.id, prevSku, p.sku);
+          }
           if (p.name && p.name !== prod.name) {
             prod.name = p.name;
             syncProductNameAcrossRecords(prod.id, prod.sku, p.name);
           }
+          if (p.hasSerial !== undefined && prod.hasSerial !== p.hasSerial) {
+            if (!p.hasSerial) {
+              prod.stock = Array.isArray(prod.serials) ? prod.serials.length : (Number(prod.stock) || 0);
+              prod.serials = [];
+            } else {
+              prod.serials = Array.isArray(prod.serials) ? prod.serials : [];
+            }
+            prod.hasSerial = p.hasSerial;
+            prod.category = p.hasSerial ? 'Điện máy' : 'Gia dụng';
+          }
           prod.costPrice = p.costPrice;
           prod.sellPrice = p.sellPrice;
+          if (p.minStock !== undefined && p.minStock !== null) {
+            prod.minStock = Math.max(0, Math.round(Number(p.minStock) || 0));
+          }
+          if (p.warrantyMonths !== undefined && p.warrantyMonths !== null) {
+            const newW = Math.max(0, Math.min(120, Math.round(Number(p.warrantyMonths) || 0)));
+            prod.warrantyMonths = newW;
+            syncProductWarrantyAcrossRecords(prod.id, prod.sku, newW);
+          }
         }
       } else if (ev.type === 'debt' && p.orderId) {
         const ord = state.orders.find(o => o.id === p.orderId);
@@ -2926,24 +2993,51 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
           if (!p) return;
           openModal({
             title: `Chỉnh sửa sản phẩm — ${p.sku}`,
-            maxWidth: 'max-w-md',
+            maxWidth: 'max-w-lg',
             closeOnBackdrop: false,
             hideCloseBtn: true,
             bodyHtml: `
               <div class="space-y-3 text-sm">
-                <div class="text-xs text-slate-500">Mã SP: <b class="font-mono text-slate-800">${p.sku}</b></div>
                 <div>
-                  <label class="block text-xs font-semibold text-slate-600 mb-1">Tên sản phẩm</label>
-                  <input id="editProdNameInput" type="text" value="${String(p.name || '').replace(/"/g, '&quot;')}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  <label class="block text-xs font-medium text-slate-600 mb-1">Tên sản phẩm</label>
+                  <input id="editProdNameInput" type="text" value="${escapeHtml(p.name || '')}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-600 mb-1">Giá nhập (VNĐ)</label>
-                  <input id="editCostPriceInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(p.costPrice || 0)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">Mã sản phẩm</label>
+                    <input id="editProdSkuInput" type="text" value="${escapeHtml(p.sku || '')}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">Loại quản lý</label>
+                    <select id="editProdSerialSelect" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                      <option value="true" ${p.hasSerial ? 'selected' : ''}>Điện máy (Có Serial)</option>
+                      <option value="false" ${!p.hasSerial ? 'selected' : ''}>Gia dụng (Không Serial / -CHUNG)</option>
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-600 mb-1">Giá bán (VNĐ)</label>
-                  <input id="editSellPriceInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(p.sellPrice || 0)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">Giá nhập (VNĐ)</label>
+                    <input id="editCostPriceInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(p.costPrice || 0)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">Giá bán (VNĐ)</label>
+                    <input id="editSellPriceInput" type="text" inputmode="numeric" value="${fmtMoneyInputVal(p.sellPrice || 0)}" class="money-input w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
                 </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">Bảo hành (tháng)</label>
+                    <input id="editWarrantyMonthsInput" type="number" min="0" max="120" step="1" inputmode="numeric" value="${Number(p.warrantyMonths ?? 12)}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">Định mức cảnh báo thấp</label>
+                    <input id="editMinStockInput" type="number" min="0" step="1" inputmode="numeric" value="${Number(p.minStock ?? 3)}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
+                </div>
+                <p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                  Sau khi lưu, <b>Tên SP</b>, <b>Mã SP</b> và <b>Bảo hành</b> sẽ tự đồng bộ trên toàn hệ thống, kể cả đơn hàng & hóa đơn đã xuất và Tra cứu bảo hành.
+                </p>
               </div>
             `,
             footerHtml: `
@@ -2954,27 +3048,70 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
           document.getElementById('cancelEditPriceBtn').onclick = closeModal;
           document.getElementById('saveEditPriceBtn').onclick = () => {
             const newName = document.getElementById('editProdNameInput').value.trim();
+            const newSku = document.getElementById('editProdSkuInput').value.trim();
             if (!newName) { showToast('Tên sản phẩm không được để trống!', 'warning'); return; }
+            if (!newSku) { showToast('Mã sản phẩm không được để trống!', 'warning'); return; }
             const dupNameProd = findExistingNameProduct(newName, p.id);
             if (dupNameProd) {
               playBeep(false);
               showToast(`Tên sản phẩm "${newName}" đã tồn tại (${dupNameProd.sku})! Không được đặt trùng tên SP đã có.`, 'error');
               return;
             }
+            const dupSkuProd = state.products.find(x => x.id !== p.id && String(x.sku || '').trim().toLowerCase() === newSku.toLowerCase());
+            if (dupSkuProd) {
+              playBeep(false);
+              showToast(`Mã sản phẩm "${newSku}" đã tồn tại ở "${dupSkuProd.name}"!`, 'error');
+              return;
+            }
+            const newHasSerial = document.getElementById('editProdSerialSelect').value === 'true';
             const newCost = Math.max(0, parseMoneyVal(document.getElementById('editCostPriceInput').value));
             const newSell = Math.max(0, parseMoneyVal(document.getElementById('editSellPriceInput').value));
+            const newWarranty = Math.max(0, Math.min(120, Math.round(Number(document.getElementById('editWarrantyMonthsInput').value) || 0)));
+            const newMinStock = Math.max(0, Math.round(Number(document.getElementById('editMinStockInput').value) || 0));
+
+            const oldSku = p.sku;
             const nameChanged = newName !== p.name;
+            const skuChanged = newSku !== oldSku;
+
+            if (p.hasSerial !== newHasSerial) {
+              if (!newHasSerial) {
+                p.stock = Array.isArray(p.serials) ? p.serials.length : (Number(p.stock) || 0);
+                p.serials = [];
+              } else {
+                p.serials = Array.isArray(p.serials) ? p.serials : [];
+              }
+              p.hasSerial = newHasSerial;
+              p.category = newHasSerial ? 'Điện máy' : 'Gia dụng';
+            }
+
             p.name = newName;
+            p.sku = newSku;
             p.costPrice = newCost;
             p.sellPrice = newSell;
-            if (nameChanged) syncProductNameAcrossRecords(p.id, p.sku, newName);
-            addLog('Sửa sản phẩm', `${p.name} (${p.sku}): Giá nhập ${fmtVND(newCost)} · Giá bán ${fmtVND(newSell)}`);
-            pushCloudEvent('price', { productId: p.id, sku: p.sku, name: newName, costPrice: newCost, sellPrice: newSell });
+            p.warrantyMonths = newWarranty;
+            p.minStock = newMinStock;
+
+            if (skuChanged) syncProductSkuAcrossRecords(p.id, oldSku, newSku);
+            if (nameChanged) syncProductNameAcrossRecords(p.id, newSku, newName);
+            syncProductWarrantyAcrossRecords(p.id, newSku, newWarranty);
+
+            addLog('Sửa sản phẩm', `${p.name} (${p.sku}): Giá nhập ${fmtVND(newCost)} · Giá bán ${fmtVND(newSell)} · BH ${newWarranty}T · Định mức ${newMinStock}`);
+            pushCloudEvent('price', {
+              productId: p.id,
+              oldSku,
+              sku: newSku,
+              name: newName,
+              hasSerial: newHasSerial,
+              costPrice: newCost,
+              sellPrice: newSell,
+              warrantyMonths: newWarranty,
+              minStock: newMinStock
+            });
             saveState();
             closeModal();
             renderInventoryProducts(el);
             lucide.createIcons();
-            showToast(`Đã cập nhật giá cho ${p.name}!`);
+            showToast(`Đã cập nhật & đồng bộ toàn hệ thống cho ${p.name}!`);
           };
         });
       });
