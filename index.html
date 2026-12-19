@@ -2132,12 +2132,15 @@ function jsonOut(obj) {
                   <button id="saveCustAddrBtn" type="button" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 shrink-0">Lưu địa chỉ</button>
                 </div>
               </div>
-            ` : showNewCustFields ? `
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                <input id="posNewCustNameInput" type="text" value="${posNewName}" placeholder="Tên khách hàng mới (*)" class="text-sm bg-indigo-50/50 border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                <input id="posNewCustAddrInput" type="text" value="${posNewAddr}" placeholder="Địa chỉ giao hàng (không bắt buộc)" class="text-sm bg-indigo-50/50 border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            ` : `
+              <div class="space-y-1.5 pt-1">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input id="posNewCustNameInput" type="text" value="${escapeHtml(posNewName)}" placeholder="Tên khách hàng (không bắt buộc SĐT)" class="text-sm bg-indigo-50/50 border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  <input id="posNewCustAddrInput" type="text" value="${escapeHtml(posNewAddr)}" placeholder="Địa chỉ giao hàng (không bắt buộc)" class="text-sm bg-indigo-50/50 border border-indigo-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div class="text-[11px] text-slate-400">Có thể nhập <b>SĐT</b> để tự tìm khách cũ, hoặc để trống SĐT và nhập <b>Tên + Địa chỉ</b> (mua hàng có Serial vẫn lưu bình thường, bổ sung SĐT sau trong mục <b>Sửa / Đổi trả</b>).</div>
               </div>
-            ` : `<div class="text-[11px] text-slate-400">Để trống nếu bán <b>Khách lẻ</b>. Nhập SĐT để tự tìm khách cũ hoặc thêm khách mới ngay tại đây.</div>`}
+            `}
           </div>
 
           <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -2707,10 +2710,10 @@ function jsonOut(obj) {
       } catch (e) {}
       if (posCart.length === 0) return;
       let createdCustObj = null;
-      if (!posCustomerId && (posPhone.trim() || posNewName.trim())) {
+      if (!posCustomerId && (posPhone.trim() || posNewName.trim() || posNewAddr.trim())) {
         createdCustObj = {
           id: 'KH' + String(state.customers.length + 1).padStart(4, '0') + '-' + Date.now().toString().slice(-3),
-          name: posNewName.trim() || ('Khách ' + posPhone.trim()),
+          name: posNewName.trim() || (posPhone.trim() ? ('Khách ' + posPhone.trim()) : ('Khách ' + posNewAddr.trim().slice(0, 28))),
           phone: posPhone.trim(),
           address: posNewAddr.trim(),
           tier: 'Thường',
@@ -4861,6 +4864,10 @@ Toàn bộ tồn kho, Serial, đơn hàng & phiếu nhập sẽ được chuyể
       const oldTotal = Number(order.total) || 0;
       const origItems = (order.items || []).map(it => ({ ...it, serials: [...(it.serials || [])] }));
       let draftItems = (order.items || []).map(it => ({ ...it, serials: [...(it.serials || [])] }));
+      const linkedCustInit = order.customerId ? state.customers.find(c => c.id === order.customerId) : null;
+      let editCustName = order.customerName || (linkedCustInit ? linkedCustInit.name : '');
+      let editCustPhone = order.phone || (linkedCustInit ? linkedCustInit.phone : '');
+      let editCustAddr = order.address || (linkedCustInit ? linkedCustInit.address : '');
       let editDate = order.date || nowDateStr();
       let editNote = order.note || '';
       let editDiscount = Number(order.discount) || 0;
@@ -4957,6 +4964,21 @@ Toàn bộ tồn kho, Serial, đơn hàng & phiếu nhập sẽ được chuyể
                 </div>
               </div>
 
+              <div class="p-3 rounded-xl bg-indigo-50/40 border border-indigo-200/80 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div>
+                  <label class="block text-slate-600 font-semibold mb-1">Tên khách hàng</label>
+                  <input id="edCustNameInp" type="text" value="${escapeHtml(editCustName)}" placeholder="Tên khách..." class="w-full bg-white border border-slate-200 rounded-xl px-3 py-1.5 font-semibold">
+                </div>
+                <div>
+                  <label class="block text-slate-600 font-semibold mb-1">SĐT (bổ sung sau được)</label>
+                  <input id="edCustPhoneInp" type="tel" inputmode="numeric" value="${escapeHtml(editCustPhone)}" placeholder="Chưa có SĐT..." class="w-full bg-white border border-slate-200 rounded-xl px-3 py-1.5 font-semibold">
+                </div>
+                <div>
+                  <label class="block text-slate-600 font-semibold mb-1">Địa chỉ giao hàng</label>
+                  <input id="edCustAddrInp" type="text" value="${escapeHtml(editCustAddr)}" placeholder="Địa chỉ khách..." class="w-full bg-white border border-slate-200 rounded-xl px-3 py-1.5">
+                </div>
+              </div>
+
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                 <div>
                   <label class="block text-slate-500 mb-1">Ngày bán</label>
@@ -4996,6 +5018,9 @@ Toàn bộ tồn kho, Serial, đơn hàng & phiếu nhập sẽ được chuyể
         });
 
         const mb = document.getElementById('modalBody');
+        document.getElementById('edCustNameInp').addEventListener('input', (e) => { editCustName = e.target.value; });
+        document.getElementById('edCustPhoneInp').addEventListener('input', (e) => { editCustPhone = e.target.value; });
+        document.getElementById('edCustAddrInp').addEventListener('input', (e) => { editCustAddr = e.target.value; });
         document.getElementById('edOrderDateInp').addEventListener('change', (e) => { editDate = e.target.value; });
         document.getElementById('edOrderNoteInp').addEventListener('input', (e) => { editNote = e.target.value; });
         document.getElementById('edDiscountInp').addEventListener('change', (e) => { editDiscount = parseMoneyVal(e.target.value); renderEditBody(); });
@@ -5169,11 +5194,30 @@ Toàn bộ tồn kho, Serial, đơn hàng & phiếu nhập sẽ được chuyể
             total: tot,
             paidAmount: finalPaid,
             paymentMethod: (tot - finalPaid) > 0 ? `${basePay} (Ghi nợ)` : basePay,
+            customerName: editCustName.trim() || order.customerName || 'Khách lẻ',
+            phone: editCustPhone.trim(),
+            address: editCustAddr.trim(),
             items: draftItems
           };
 
-          const cust = state.customers.find(c => c.id === order.customerId);
+          let cust = state.customers.find(c => c.id === order.customerId);
+          if (!cust && (updatedOrder.phone || updatedOrder.address || (updatedOrder.customerName && updatedOrder.customerName !== 'Khách lẻ'))) {
+            cust = {
+              id: 'KH' + String(state.customers.length + 1).padStart(4, '0') + '-' + Date.now().toString().slice(-3),
+              name: updatedOrder.customerName,
+              phone: updatedOrder.phone,
+              address: updatedOrder.address,
+              tier: 'Thường',
+              points: 0,
+              totalSpent: 0
+            };
+            state.customers.unshift(cust);
+            updatedOrder.customerId = cust.id;
+          }
           if (cust) {
+            if (editCustName.trim()) cust.name = editCustName.trim();
+            if (editCustPhone.trim()) cust.phone = editCustPhone.trim();
+            if (editCustAddr.trim()) cust.address = editCustAddr.trim();
             cust.totalSpent = Math.max(0, (Number(cust.totalSpent) || 0) + (tot - oldTotal));
             cust.points = Math.max(0, (Number(cust.points) || 0) + (calcEarnedPoints(tot) - calcEarnedPoints(oldTotal)));
             cust.tier = calcCustomerTier(cust.totalSpent);
