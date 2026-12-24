@@ -304,6 +304,34 @@
     let impDraftDiscount = 0;
     let impDraftNote = '';
     let impHistorySearch = '';
+    const IMP_DRAFT_KEY = 'ductin_imp_draft_v1';
+
+    function saveImpDraft() {
+      try {
+        localStorage.setItem(IMP_DRAFT_KEY, JSON.stringify({
+          items: impDraftItems,
+          supplierQuery: impSupplierQuery,
+          discType: impDraftDiscType,
+          discount: impDraftDiscount,
+          note: impDraftNote
+        }));
+      } catch (e) {}
+    }
+
+    function loadImpDraft() {
+      try {
+        const raw = localStorage.getItem(IMP_DRAFT_KEY);
+        if (!raw) return;
+        const d = JSON.parse(raw);
+        if (d && typeof d === 'object') {
+          impDraftItems = Array.isArray(d.items) ? d.items : [];
+          impSupplierQuery = typeof d.supplierQuery === 'string' ? d.supplierQuery : '';
+          impDraftDiscType = d.discType === 'pct' ? 'pct' : 'vnd';
+          impDraftDiscount = Math.max(0, Number(d.discount) || 0);
+          impDraftNote = typeof d.note === 'string' ? d.note : '';
+        }
+      } catch (e) {}
+    }
 
     function resetSearchInputs() {
       posSearch = '';
@@ -837,6 +865,55 @@
               prod.costPrice = eff;
             }
           });
+          const sup = state.suppliers.find(s => s.id === imp.supplierId || (s.name || '').toLowerCase() === (imp.supplierName || '').toLowerCase());
+          if (sup) {
+            const newTotal = Number(imp.totalCost) || 0;
+            const newPaid = Number(imp.paidAmount) || 0;
+            sup.totalImported = Math.max(0, (Number(sup.totalImported) || 0) + (newTotal - oldTotal));
+            sup.debt = Math.max(0, (Number(sup.debt) || 0) + ((newTotal - newPaid) - (oldTotal - oldPaid)));
+          }
+        }
+      } else if (ev.type === 'add_import_item' && p.impId && p.updatedImp && p.addedItem) {
+        const imp = state.imports.find(i => i.id === p.impId);
+        if (imp) {
+          const oldTotal = Number(imp.totalCost) || 0;
+          const oldPaid = Number(imp.paidAmount) || 0;
+          Object.assign(imp, p.updatedImp);
+          const ai = p.addedItem;
+          const prod = state.products.find(x => x.id === ai.productId || (ai.sku && normSkuKey(x.sku) === normSkuKey(ai.sku)));
+          if (prod) {
+            if (prod.hasSerial && Array.isArray(ai.serials)) {
+              prod.serials = prod.serials || [];
+              const existSet = new Set(prod.serials.map(s => String(s.code || '').trim().toLowerCase()));
+              ai.serials.forEach(code => {
+                const c = String(code || '').trim();
+                if (c && !existSet.has(c.toLowerCase())) {
+                  prod.serials.push({ code: c, status: 'in_stock', importDate: imp.date });
+                  existSet.add(c.toLowerCase());
+                }
+              });
+            } else {
+              prod.stock = (Number(prod.stock) || 0) + (Number(ai.qty) || 0);
+            }
+            const eff = ai.qty > 0 && ai.netCost !== undefined ? Math.round(ai.netCost / Number(ai.qty)) : ai.unitCost;
+            if (eff > 0) prod.costPrice = eff;
+            prod.importHistory = prod.importHistory || [];
+            if (!prod.importHistory.some(h => h.impId === imp.id && h.addedAt === ai.addedAt)) {
+              prod.importHistory.unshift({
+                impId: imp.id,
+                date: imp.date,
+                supplierName: imp.supplierName,
+                qty: Number(ai.qty) || 0,
+                unitCost: Number(ai.unitCost) || 0,
+                discType: ai.discType || 'vnd',
+                discVal: Number(ai.discVal) || 0,
+                discountVnd: Number(ai.discountVnd) || 0,
+                netUnitCost: eff,
+                note: imp.note || '',
+                addedAt: ai.addedAt || ''
+              });
+            }
+          }
           const sup = state.suppliers.find(s => s.id === imp.supplierId || (s.name || '').toLowerCase() === (imp.supplierName || '').toLowerCase());
           if (sup) {
             const newTotal = Number(imp.totalCost) || 0;
@@ -3670,13 +3747,14 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
       supInput.addEventListener('input', (e) => {
         const q = e.target.value.trim();
         impSupplierQuery = e.target.value;
+        saveImpDraft();
         if (!q) { supSuggest.classList.add('hidden'); supSuggest.innerHTML = ''; return; }
         const matches = state.suppliers.filter(s => fuzzyMatch(s.name, q)).slice(0, 10);
         supSuggest.innerHTML = matches.map(s => `<button type="button" data-sname="${s.name}" class="sup-sug-item w-full text-left px-3 py-2 hover:bg-indigo-50 font-semibold text-slate-800">${s.name}</button>`).join('')
           + (!matches.some(s => normVN(s.name) === normVN(q)) ? `<div class="px-3 py-2 text-emerald-700 bg-emerald-50/70">+ Sẽ tự lưu NCC mới: <b>${q}</b></div>` : '');
         supSuggest.classList.remove('hidden');
         supSuggest.querySelectorAll('.sup-sug-item').forEach(b => {
-          b.onclick = () => { supInput.value = b.dataset.sname; impSupplierQuery = b.dataset.sname; supSuggest.classList.add('hidden'); };
+          b.onclick = () => { supInput.value = b.dataset.sname; impSupplierQuery = b.dataset.sname; saveImpDraft(); supSuggest.classList.add('hidden'); };
         });
       });
 
@@ -3909,7 +3987,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
                     ? `<span class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">✓ Đã lên Sheet</span>`
                     : `<button type="button" data-push-imp="${imp.id}" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold hover:bg-indigo-100">☁ Đẩy lên Sheet</button>`
                   }
-                  ${getRole().canAdmin ? `<button type="button" data-edit-imp="${imp.id}" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800">Sửa giá nhập</button>` : ''}
+                  ${getRole().canAdmin ? `<button type="button" data-add-imp-item="${imp.id}" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700">+ Thêm SP</button><button type="button" data-edit-imp="${imp.id}" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800">Sửa giá nhập</button>` : ''}
                   <button type="button" data-ret-imp="${imp.id}" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 font-semibold hover:bg-amber-100">Hoàn trả NCC</button>
                 </div>
               </div>
@@ -3931,6 +4009,9 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
             </div>
           `;
         }).join('');
+        listEl.querySelectorAll('[data-add-imp-item]').forEach(b => {
+          b.onclick = () => openAddItemToImportModal(b.getAttribute('data-add-imp-item'));
+        });
         listEl.querySelectorAll('[data-edit-imp]').forEach(b => {
           b.onclick = () => openEditImportPriceModal(b.getAttribute('data-edit-imp'));
         });
@@ -4033,6 +4114,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         }
 
         impSelectedProdId = '';
+        saveImpDraft();
         playBeep(true);
         showToast(`Đã thêm ${qty} ${p.unit} ${p.name} vào đơn chờ!`);
         renderInventoryImport(el);
@@ -4044,6 +4126,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         discTypeSel.addEventListener('change', () => {
           impDraftDiscType = discTypeSel.value === 'pct' ? 'pct' : 'vnd';
           impDraftDiscount = 0;
+          saveImpDraft();
           renderInventoryImport(el);
         });
       }
@@ -4055,19 +4138,21 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
           } else {
             impDraftDiscount = Math.max(0, parseMoneyVal(discIn.value));
           }
+          saveImpDraft();
           updateImpDraftTotalsDOM();
         });
       }
       const noteIn = document.getElementById('impNoteInput');
       if (noteIn) {
-        noteIn.addEventListener('input', () => { impDraftNote = noteIn.value; });
+        noteIn.addEventListener('input', () => { impDraftNote = noteIn.value; saveImpDraft(); });
       }
       const clearBtn = document.getElementById('clearImpDraftBtn');
-      if (clearBtn) clearBtn.onclick = () => { impDraftItems = []; impDraftDiscType = 'vnd'; impDraftDiscount = 0; impDraftNote = ''; renderInventoryImport(el); };
+      if (clearBtn) clearBtn.onclick = () => { impDraftItems = []; impDraftDiscType = 'vnd'; impDraftDiscount = 0; impDraftNote = ''; saveImpDraft(); renderInventoryImport(el); };
 
       el.querySelectorAll('[data-rm-draft]').forEach(btn => {
         btn.onclick = () => {
           impDraftItems.splice(Number(btn.getAttribute('data-rm-draft')), 1);
+          saveImpDraft();
           renderInventoryImport(el);
         };
       });
@@ -4079,6 +4164,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
           item.serials.splice(sIdx, 1);
           item.qty = item.serials.length;
           if (item.qty === 0) impDraftItems.splice(iIdx, 1);
+          saveImpDraft();
           renderInventoryImport(el);
         };
       });
@@ -4114,6 +4200,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
           if (!impDraftItems[idx]) return;
           impDraftItems[idx].discType = sel.value === 'pct' ? 'pct' : 'vnd';
           impDraftItems[idx].discVal = 0;
+          saveImpDraft();
           renderInventoryImport(el);
         });
       });
@@ -4127,6 +4214,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
           } else {
             it.discVal = Math.max(0, parseMoneyVal(inp.value));
           }
+          saveImpDraft();
           updateImpDraftTotalsDOM();
         });
       });
@@ -4134,6 +4222,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         const onQty = () => {
           const idx = Number(inp.getAttribute('data-draft-qty'));
           impDraftItems[idx].qty = Math.max(1, Number(inp.value) || 1);
+          saveImpDraft();
           updateImpDraftTotalsDOM();
         };
         inp.addEventListener('input', onQty);
@@ -4143,6 +4232,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         const onCost = () => {
           const idx = Number(inp.getAttribute('data-draft-cost'));
           impDraftItems[idx].unitCost = Math.max(0, parseMoneyVal(inp.value));
+          saveImpDraft();
           updateImpDraftTotalsDOM();
         };
         inp.addEventListener('input', onCost);
@@ -4265,6 +4355,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         impDraftNote = '';
         impSelectedProdId = '';
         impSupplierQuery = '';
+        saveImpDraft();
         await saveState();
         renderAll();
         if (getSheetApiUrl()) {
@@ -4281,6 +4372,335 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
           showToast(`Đã nhập kho phiếu ${impId} (${committedItems.length} mặt hàng · ${totalQty} SP)!`);
         }
       });
+    }
+
+    function openAddItemToImportModal(impId) {
+      if (!getRole().canAdmin) {
+        showToast('Chỉ Chủ cửa hàng (Admin) mới được thêm sản phẩm vào phiếu nhập!', 'warning');
+        return;
+      }
+      const imp = state.imports.find(i => i.id === impId);
+      if (!imp) return;
+
+      let selectedProd = null;
+      let discType = 'vnd';
+
+      openModal(`Thêm sản phẩm vào phiếu ${imp.id}`, `
+        <div class="space-y-4">
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex flex-wrap justify-between gap-2">
+            <div><span class="text-slate-500">NCC:</span> <b class="text-slate-800">${escapeHtml(imp.supplierName || '')}</b> · <span class="text-slate-500">Ngày:</span> <b>${imp.date || ''}</b></div>
+            <div><span class="text-slate-500">Tổng hiện tại:</span> <b class="text-indigo-700">${fmtVND(imp.totalCost)}</b></div>
+          </div>
+
+          <div class="relative">
+            <label class="block text-xs font-semibold text-slate-600 mb-1">1. Tìm & chọn sản phẩm cần thêm</label>
+            <input id="aiImpSearch" type="text" autocomplete="off" placeholder="Gõ tên sản phẩm hoặc mã SKU..." class="w-full text-sm bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <div id="aiImpSuggest" class="hidden absolute z-30 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg divide-y divide-slate-100 text-xs"></div>
+          </div>
+
+          <div id="aiImpSelectedBox" class="hidden space-y-3 p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-200">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div id="aiImpProdName" class="text-sm font-bold text-slate-900"></div>
+                <div id="aiImpProdMeta" class="text-xs text-slate-500"></div>
+              </div>
+              <button type="button" id="aiImpClearProd" class="text-xs font-semibold text-rose-600 hover:underline shrink-0">Đổi SP</button>
+            </div>
+
+            <div id="aiImpSerialWrap" class="hidden">
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Nhập / quét Serial (mỗi dòng 1 mã hoặc cách nhau dấu phẩy/khoảng trắng)</label>
+              <textarea id="aiImpSerials" rows="3" placeholder="VD: SN123456&#10;SN123457" class="w-full text-sm font-mono bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+              <div id="aiImpSerialCount" class="text-[11px] text-indigo-700 font-semibold mt-1">Đã nhập: 0 Serial</div>
+            </div>
+
+            <div id="aiImpQtyWrap" class="hidden">
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Số lượng thêm</label>
+              <input id="aiImpQty" type="number" min="1" value="1" class="w-32 text-sm font-bold bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Đơn giá nhập (VNĐ)</label>
+                <input id="aiImpCost" type="text" inputmode="numeric" placeholder="0" class="money-input w-full text-sm font-bold bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Chiết khấu SP (nếu có)</label>
+                <div class="flex gap-1.5">
+                  <select id="aiImpDiscType" class="text-xs font-semibold bg-white border border-slate-200 rounded-xl px-2 py-2">
+                    <option value="vnd">VNĐ</option>
+                    <option value="pct">%</option>
+                  </select>
+                  <input id="aiImpDiscVal" type="text" inputmode="numeric" placeholder="0" class="money-input flex-1 min-w-0 text-sm font-semibold bg-emerald-50/50 border border-emerald-200 rounded-xl px-3 py-2 text-emerald-800">
+                </div>
+              </div>
+            </div>
+
+            <div class="flex justify-between items-center pt-2 border-t border-indigo-200/70 text-xs">
+              <span class="text-slate-600">Thành tiền dòng thêm (sau CK):</span>
+              <b id="aiImpLinePreview" class="text-sm text-indigo-700">0đ</b>
+            </div>
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50">Hủy</button>
+            <button type="button" id="aiImpSaveBtn" disabled class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed">Thêm vào phiếu nhập</button>
+          </div>
+        </div>
+      `);
+
+      const searchEl = document.getElementById('aiImpSearch');
+      const sugEl = document.getElementById('aiImpSuggest');
+      const selBox = document.getElementById('aiImpSelectedBox');
+      const nameEl = document.getElementById('aiImpProdName');
+      const metaEl = document.getElementById('aiImpProdMeta');
+      const serWrap = document.getElementById('aiImpSerialWrap');
+      const serIn = document.getElementById('aiImpSerials');
+      const serCnt = document.getElementById('aiImpSerialCount');
+      const qtyWrap = document.getElementById('aiImpQtyWrap');
+      const qtyIn = document.getElementById('aiImpQty');
+      const costIn = document.getElementById('aiImpCost');
+      const dtSel = document.getElementById('aiImpDiscType');
+      const dvIn = document.getElementById('aiImpDiscVal');
+      const prevEl = document.getElementById('aiImpLinePreview');
+      const saveBtn = document.getElementById('aiImpSaveBtn');
+
+      const parseSerialInput = () => {
+        if (!serIn) return [];
+        return serIn.value
+          .split(/[\r\n,;\s]+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+      };
+
+      const updatePreview = () => {
+        if (!selectedProd) {
+          prevEl.textContent = '0đ';
+          saveBtn.disabled = true;
+          return;
+        }
+        const qty = selectedProd.hasSerial ? parseSerialInput().length : Math.max(1, Number(qtyIn.value) || 0);
+        if (selectedProd.hasSerial) {
+          serCnt.textContent = `Đã nhập: ${qty} Serial`;
+        }
+        const unitCost = Math.max(0, parseMoneyVal(costIn.value));
+        const raw = qty * unitCost;
+        const dVal = discType === 'pct'
+          ? Math.min(100, Math.max(0, parseFloat(String(dvIn.value).replace(',', '.')) || 0))
+          : Math.max(0, parseMoneyVal(dvIn.value));
+        const dVnd = discType === 'pct' ? Math.round(raw * dVal / 100) : Math.min(raw, dVal);
+        const net = Math.max(0, raw - dVnd);
+        prevEl.textContent = fmtVND(net);
+        saveBtn.disabled = qty <= 0;
+      };
+
+      const pickProduct = (p) => {
+        selectedProd = p;
+        sugEl.classList.add('hidden');
+        searchEl.value = '';
+        nameEl.textContent = p.name;
+        metaEl.textContent = `Mã: ${p.sku || '—'} · ${p.hasSerial ? 'Có Serial' : 'Không Serial'} · Giá nhập hiện tại: ${fmtVND(p.costPrice || 0)}`;
+        costIn.value = p.costPrice ? fmtMoneyInputVal(p.costPrice) : '';
+        dvIn.value = '';
+        qtyIn.value = '1';
+        serIn.value = '';
+        serWrap.classList.toggle('hidden', !p.hasSerial);
+        qtyWrap.classList.toggle('hidden', !!p.hasSerial);
+        selBox.classList.remove('hidden');
+        updatePreview();
+        if (p.hasSerial) serIn.focus();
+        else qtyIn.focus();
+      };
+
+      document.getElementById('aiImpClearProd').onclick = () => {
+        selectedProd = null;
+        selBox.classList.add('hidden');
+        saveBtn.disabled = true;
+        searchEl.focus();
+      };
+
+      searchEl.addEventListener('input', debounce(() => {
+        const q = searchEl.value.trim();
+        if (!q) { sugEl.classList.add('hidden'); sugEl.innerHTML = ''; return; }
+        const matches = state.products.filter(p => fuzzyMatch(`${p.name} ${p.sku || ''}`, q)).slice(0, 15);
+        if (!matches.length) {
+          sugEl.innerHTML = '<div class="px-3 py-2.5 text-slate-400">Không tìm thấy sản phẩm.</div>';
+        } else {
+          sugEl.innerHTML = matches.map(p => `
+            <button type="button" data-pick-ai="${p.id}" class="w-full text-left px-3 py-2 hover:bg-indigo-50 flex justify-between items-center gap-2">
+              <div class="min-w-0">
+                <div class="font-semibold text-slate-900 truncate">${escapeHtml(p.name)}</div>
+                <div class="text-[11px] text-slate-500">${escapeHtml(p.sku || '')} · ${p.hasSerial ? 'Có Serial' : 'Không Serial'}</div>
+              </div>
+              <span class="font-bold text-indigo-700 shrink-0">${fmtVND(p.costPrice || 0)}</span>
+            </button>
+          `).join('');
+          sugEl.querySelectorAll('[data-pick-ai]').forEach(btn => {
+            btn.onclick = () => {
+              const p = state.products.find(x => x.id === btn.getAttribute('data-pick-ai'));
+              if (p) pickProduct(p);
+            };
+          });
+        }
+        sugEl.classList.remove('hidden');
+      }, 100));
+
+      serIn.addEventListener('input', updatePreview);
+      qtyIn.addEventListener('input', updatePreview);
+      costIn.addEventListener('input', updatePreview);
+      dtSel.addEventListener('change', () => {
+        discType = dtSel.value === 'pct' ? 'pct' : 'vnd';
+        dvIn.value = '';
+        dvIn.classList.toggle('money-input', discType === 'vnd');
+        dvIn.setAttribute('inputmode', discType === 'pct' ? 'decimal' : 'numeric');
+        updatePreview();
+      });
+      dvIn.addEventListener('input', updatePreview);
+
+      saveBtn.onclick = async () => {
+        if (!selectedProd) return;
+        const p = selectedProd;
+        let serialList = [];
+        let qty = 0;
+
+        if (p.hasSerial) {
+          serialList = parseSerialInput();
+          if (serialList.length === 0) { showToast('Vui lòng nhập ít nhất 1 mã Serial!', 'warning'); return; }
+          const seen = new Set();
+          for (const s of serialList) {
+            if (typeof findSpecialCharInSerial === 'function') {
+              const bad = findSpecialCharInSerial(s);
+              if (bad) { showToast(`Serial "${s}" chứa ký tự đặc biệt "${bad}" — chỉ cho phép chữ và số!`, 'error'); return; }
+            }
+            const low = s.toLowerCase();
+            if (seen.has(low)) { showToast(`Serial "${s}" bị trùng trong danh sách vừa nhập!`, 'error'); return; }
+            seen.add(low);
+            if (typeof findExistingSerialProduct === 'function') {
+              const existProd = findExistingSerialProduct(s);
+              if (existProd) { showToast(`Serial "${s}" đã tồn tại ở SP: ${existProd.name}!`, 'error'); return; }
+            }
+          }
+          qty = serialList.length;
+        } else {
+          qty = Math.max(1, Number(qtyIn.value) || 0);
+        }
+
+        const unitCost = Math.max(0, parseMoneyVal(costIn.value));
+        const rawCost = qty * unitCost;
+        const discVal = discType === 'pct'
+          ? Math.min(100, Math.max(0, parseFloat(String(dvIn.value).replace(',', '.')) || 0))
+          : Math.max(0, parseMoneyVal(dvIn.value));
+        const discountVnd = discType === 'pct' ? Math.round(rawCost * discVal / 100) : Math.min(rawCost, discVal);
+        const netCost = Math.max(0, rawCost - discountVnd);
+        const effUnitCost = qty > 0 ? Math.round(netCost / qty) : unitCost;
+        const addedAt = new Date().toISOString();
+
+        const addedItem = {
+          productId: p.id,
+          sku: p.sku,
+          name: p.name,
+          unit: p.unit,
+          hasSerial: p.hasSerial,
+          qty,
+          unitCost,
+          discType,
+          discVal,
+          discountVnd,
+          rawCost,
+          netCost,
+          serials: serialList,
+          addedAt
+        };
+
+        const oldTotal = Number(imp.totalCost) || 0;
+        const oldPaid = Number(imp.paidAmount) || 0;
+
+        imp.items = Array.isArray(imp.items) ? imp.items : [];
+        const sameLine = imp.items.find(it =>
+          (it.productId === p.id || (p.sku && normSkuKey(it.sku) === normSkuKey(p.sku)))
+          && Number(it.unitCost) === unitCost
+          && (it.discType || 'vnd') === discType
+          && Number(it.discVal || 0) === discVal
+        );
+        if (sameLine) {
+          if (p.hasSerial) {
+            sameLine.serials = Array.isArray(sameLine.serials) ? sameLine.serials : [];
+            sameLine.serials.push(...serialList);
+            sameLine.qty = sameLine.serials.length;
+          } else {
+            sameLine.qty = (Number(sameLine.qty) || 0) + qty;
+          }
+          const sRaw = sameLine.qty * unitCost;
+          const sDisc = discType === 'pct' ? Math.round(sRaw * discVal / 100) : Math.min(sRaw, Number(sameLine.discountVnd || 0) + discountVnd);
+          sameLine.rawCost = sRaw;
+          sameLine.discountVnd = sDisc;
+          sameLine.netCost = Math.max(0, sRaw - sDisc);
+        } else {
+          imp.items.push(addedItem);
+        }
+
+        // Update product inventory & history
+        if (p.hasSerial) {
+          p.serials = p.serials || [];
+          serialList.forEach(code => {
+            p.serials.push({ code, status: 'in_stock', importDate: imp.date });
+          });
+        } else {
+          p.stock = (Number(p.stock) || 0) + qty;
+        }
+        if (effUnitCost > 0) p.costPrice = effUnitCost;
+        p.importHistory = p.importHistory || [];
+        p.importHistory.unshift({
+          impId: imp.id,
+          date: imp.date,
+          supplierName: imp.supplierName,
+          qty,
+          unitCost,
+          discType,
+          discVal,
+          discountVnd,
+          netUnitCost: effUnitCost,
+          note: imp.note || '',
+          addedAt
+        });
+
+        // Recalculate receipt totals
+        let newRawSub = 0, newItemDisc = 0;
+        imp.items.forEach(it => {
+          const r = it.rawCost !== undefined ? Number(it.rawCost) : (Number(it.qty) || 0) * (Number(it.unitCost) || 0);
+          const d = Number(it.discountVnd) || 0;
+          newRawSub += r;
+          newItemDisc += d;
+        });
+        const newSub = Math.max(0, newRawSub - newItemDisc);
+        const newOrdDisc = imp.discType === 'pct'
+          ? Math.round(newSub * Math.min(100, Math.max(0, Number(imp.discVal) || 0)) / 100)
+          : Math.min(newSub, Math.max(0, Number(imp.discount) || 0));
+        const newTotal = Math.max(0, newSub - newOrdDisc);
+        const newPaid = oldPaid >= oldTotal ? newTotal : Math.min(newTotal, oldPaid);
+
+        imp.rawSubtotal = newRawSub;
+        imp.itemDiscountTotal = newItemDisc;
+        imp.subtotal = newSub;
+        imp.discount = newOrdDisc;
+        imp.totalCost = newTotal;
+        imp.paidAmount = newPaid;
+
+        // Update supplier totals
+        const sup = state.suppliers.find(s => s.id === imp.supplierId || (s.name || '').toLowerCase() === (imp.supplierName || '').toLowerCase());
+        if (sup) {
+          sup.totalImported = Math.max(0, (Number(sup.totalImported) || 0) + (newTotal - oldTotal));
+          sup.debt = Math.max(0, (Number(sup.debt) || 0) + ((newTotal - newPaid) - (oldTotal - oldPaid)));
+        }
+
+        addLog('Thêm SP phiếu nhập', `Phiếu ${imp.id}: +${qty} ${p.unit} ${p.name} (${fmtVND(netCost)}) · Tổng phiếu: ${fmtVND(oldTotal)} -> ${fmtVND(newTotal)}`);
+        await saveState();
+        closeModal();
+        renderAll();
+        if (getSheetApiUrl()) {
+          await pushCloudEvent('add_import_item', { impId: imp.id, updatedImp: imp, addedItem, oldTotal, oldPaid });
+        }
+        showToast(`Đã thêm ${qty} ${p.unit} ${p.name} vào phiếu ${imp.id}!`);
+      };
     }
 
     function openEditImportPriceModal(impId) {
@@ -6230,6 +6650,7 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
         }
       } catch (e) {}
       state = await loadState();
+      loadImpDraft();
       if (forcedRoleParam) {
         state.currentRole = forcedRoleParam;
         if (forcedRoleParam === 'warehouse') state.activeTab = 'inventory';
