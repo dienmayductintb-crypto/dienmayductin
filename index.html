@@ -2776,142 +2776,294 @@ function jsonOut(obj) {
       };
     }
 
-    async function handleCheckout(subtotal, discount, grandTotal, paidVal, debtVal) {
-      // Re-verify against latest IndexedDB state to prevent duplicate serial export across tabs
-      try {
-        const db = await openIDB();
-        const latest = await new Promise((resolve) => {
-          const tx = db.transaction(IDB_STORE, 'readonly');
-          const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(null);
-        });
-        if (latest && Array.isArray(latest.products)) {
-          for (const item of posCart) {
-            if (!item.serials || item.serials.length === 0) continue;
-            const lp = latest.products.find(x => x.id === item.productId);
-            const inStockCodes = new Set((lp?.serials || []).filter(s => s.status === 'in_stock').map(s => s.code));
-            const conflict = item.serials.find(sn => !inStockCodes.has(sn));
-            if (conflict) {
-              playBeep(false);
-              showToast(`Cảnh báo: Serial ${conflict} vừa được xuất bán ở tab/phiên khác!`, 'error');
-              state = normalizeBackupData(latest);
-              renderAll();
-              return;
+    let isSubmittingOrder = false;
+    let lastCheckoutClickAt = 0;
+
+    function buildOrderSignature(customerName, phone, total, items) {
+      const normName = normVN(customerName || '').trim();
+      const normPhone = String(phone || '').replace(/\D/g, '');
+      const itemKey = (items || []).map(it => {
+        const code = normSkuKey(it.sku || '') || String(it.productId || '');
+        const sers = (it.serials || []).map(s => String(s).trim().toLowerCase()).sort().join(',');
+        return `${code}:${Number(it.qty) || 0}:${Number(it.unitPrice) || 0}:${sers}`;
+      }).sort().join('|');
+      return `${normName}__${normPhone}__${Math.round(Number(total) || 0)}__${itemKey}`;
+    }
+
+    function findDuplicateRecentOrder(today, customerName, phone, total, items) {
+      const sig = buildOrderSignature(customerName, phone, total, items);
+      const cartSerials = new Set();
+      (items || []).forEach(it => (it.serials || []).forEach(s => {
+        const k = String(s || '').trim().toLowerCase();
+        if (k) cartSerials.add(k);
+      }));
+      const recent = (state.orders || []).slice(0, 30);
+      for (const ord of recent) {
+        if (!ord) continue;
+        if (ord.date === today) {
+          if (buildOrderSignature(ord.customerName, ord.phone, ord.total, ord.items) === sig) {
+            return { order: ord, reason: 'trùng khách hàng, sản phẩm, số lượng và tổng tiền' };
+          }
+        }
+        if (cartSerials.size > 0) {
+          for (const oit of (ord.items || [])) {
+            for (const s of (oit.serials || [])) {
+              const sk = String(s || '').trim().toLowerCase();
+              if (sk && cartSerials.has(sk)) {
+                return { order: ord, reason: `trùng mã Serial ${s}` };
+              }
             }
           }
         }
-      } catch (e) {}
+      }
+      return null;
+    }
+
+    function openDuplicateOrderWarningModal(dupInfo, onConfirmProceed) {
+      const dup = dupInfo.order;
+      const itemsHtml = (dup.items || []).map(it => `
+        <div class="flex justify-between gap-2 text-xs">
+          <span class="text-slate-700 truncate">• ${escapeHtml(it.name || '')} (x${it.qty})${(it.serials && it.serials.length) ? ` <span class="font-mono text-indigo-600">[${it.serials.join(', ')}]</span>` : ''}</span>
+          <span class="font-semibold text-slate-800 shrink-0">${fmtVND((Number(it.unitPrice) || 0) * (Number(it.qty) || 0))}</span>
+        </div>
+      `).join('');
+      openModal({
+        title: '⚠️ Cảnh báo đơn hàng có thể bị trùng',
+        maxWidth: 'max-w-lg',
+        bodyHtml: `
+          <div class="space-y-3 text-sm text-slate-700">
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+              Phát hiện đơn hàng vừa được xuất <b>(${escapeHtml(dupInfo.reason)})</b>. Nếu bạn vừa nhấp nhầm 2 lần hoặc chuột bị lỗi double-click, hãy bấm <b>Xem đơn cũ</b> hoặc <b>Hủy</b> để tránh xuất trùng.
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+              <div class="flex justify-between items-center text-xs">
+                <b class="text-indigo-700">${dup.id}</b>
+                <span class="text-slate-500">${dup.date || ''} ${dup.time || ''}</span>
+              </div>
+              <div class="text-xs text-slate-600">Khách: <b class="text-slate-900">${escapeHtml(dup.customerName || 'Khách lẻ')}</b>${dup.phone ? ` · SĐT: <b>${escapeHtml(dup.phone)}</b>` : ''}</div>
+              <div class="pt-1.5 border-t border-slate-200 space-y-1">${itemsHtml}</div>
+              <div class="pt-1.5 border-t border-slate-200 flex justify-between text-xs font-bold text-slate-900">
+                <span>Tổng tiền đơn cũ:</span>
+                <span class="text-indigo-700">${fmtVND(dup.total)}</span>
+              </div>
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <div class="flex items-center justify-between gap-2 w-full flex-wrap">
+            <button type="button" id="dupViewOldBtn" class="px-3.5 py-2 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold hover:bg-indigo-100">Xem đơn cũ</button>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="closeModal()" class="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50">Hủy (giữ đơn cũ)</button>
+              <button type="button" id="dupProceedBtn" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700">Vẫn xuất đơn mới</button>
+            </div>
+          </div>
+        `
+      });
+      document.getElementById('dupViewOldBtn').onclick = () => {
+        closeModal();
+        openInvoiceModal(dup);
+      };
+      document.getElementById('dupProceedBtn').onclick = () => {
+        closeModal();
+        if (typeof onConfirmProceed === 'function') onConfirmProceed();
+      };
+    }
+
+    async function handleCheckout(subtotal, discount, grandTotal, paidVal, debtVal, bypassDupCheck = false) {
+      const nowMs = Date.now();
+      // Chặn double-click / chuột bị lỗi click 2 lần liên tiếp trong vòng 1.8 giây
+      if (isSubmittingOrder) return;
+      if (!bypassDupCheck && nowMs - lastCheckoutClickAt < 1800) return;
       if (posCart.length === 0) return;
-      let createdCustObj = null;
-      if (!posCustomerId && (posPhone.trim() || posNewName.trim() || posNewAddr.trim())) {
-        createdCustObj = {
+
+      lastCheckoutClickAt = nowMs;
+      isSubmittingOrder = true;
+      const checkoutBtn = document.getElementById('posCheckoutBtn');
+      const prevBtnHtml = checkoutBtn ? checkoutBtn.innerHTML : '';
+      if (checkoutBtn) {
+        checkoutBtn.disabled = true;
+        checkoutBtn.innerHTML = '<span>⏳ Đang kiểm tra & xuất hóa đơn...</span>';
+        checkoutBtn.classList.add('opacity-70', 'cursor-wait');
+      }
+
+      const unlockCheckoutBtn = () => {
+        isSubmittingOrder = false;
+        const b = document.getElementById('posCheckoutBtn');
+        if (b && posCart.length > 0) {
+          b.disabled = false;
+          if (prevBtnHtml) b.innerHTML = prevBtnHtml;
+          b.classList.remove('opacity-70', 'cursor-wait');
+        }
+      };
+
+      try {
+        // Re-verify against latest IndexedDB state to prevent duplicate serial export across tabs
+        try {
+          const db = await openIDB();
+          const latest = await new Promise((resolve) => {
+            const tx = db.transaction(IDB_STORE, 'readonly');
+            const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+          });
+          if (latest && Array.isArray(latest.products)) {
+            for (const item of posCart) {
+              if (!item.serials || item.serials.length === 0) continue;
+              const lp = latest.products.find(x => x.id === item.productId);
+              const inStockCodes = new Set((lp?.serials || []).filter(s => s.status === 'in_stock').map(s => s.code));
+              const conflict = item.serials.find(sn => !inStockCodes.has(sn));
+              if (conflict) {
+                playBeep(false);
+                showToast(`Cảnh báo: Serial ${conflict} vừa được xuất bán ở tab/phiên khác!`, 'error');
+                state = normalizeBackupData(latest);
+                renderAll();
+                return;
+              }
+            }
+          }
+        } catch (e) {}
+
+        const existingCust = state.customers.find(c => c.id === posCustomerId) || null;
+        const hasNewCustInfo = !existingCust && (posPhone.trim() || posNewName.trim() || posNewAddr.trim());
+        if (debtVal > 0 && !existingCust && !hasNewCustInfo) {
+          showToast('Vui lòng nhập SĐT / chọn khách hàng để ghi công nợ!', 'warning');
+          return;
+        }
+
+        const role = getRole();
+        const today = (role.canAdmin && posOrderDate) ? posOrderDate : nowDateStr();
+        const editedAddrEl = document.getElementById('posEditCustAddrInput');
+        const effectiveAddr = existingCust
+          ? (editedAddrEl ? editedAddrEl.value.trim() : (existingCust.address || ''))
+          : posNewAddr.trim();
+        const effectiveName = existingCust
+          ? existingCust.name
+          : (hasNewCustInfo
+            ? (posNewName.trim() || (posPhone.trim() ? ('Khách ' + posPhone.trim()) : ('Khách ' + posNewAddr.trim().slice(0, 28))))
+            : 'Khách lẻ');
+        const effectivePhone = existingCust ? (existingCust.phone || '') : posPhone.trim();
+
+        const previewItems = [];
+        posCart.forEach(c => {
+          const p = state.products.find(x => x.id === c.productId);
+          if (!p) return;
+          const unitPrice = c.customPrice !== undefined ? c.customPrice : p.sellPrice;
+          previewItems.push({
+            productId: p.id,
+            sku: p.sku,
+            name: p.name,
+            hasSerial: p.hasSerial,
+            qty: c.qty,
+            unitPrice,
+            costPrice: p.costPrice,
+            serials: [...c.serials],
+            warrantyMonths: p.warrantyMonths
+          });
+        });
+
+        // Kiểm tra cảnh báo đơn trùng trước khi xuất hóa đơn
+        if (!bypassDupCheck) {
+          const dupInfo = findDuplicateRecentOrder(today, effectiveName, effectivePhone, grandTotal, previewItems);
+          if (dupInfo) {
+            playBeep(false);
+            unlockCheckoutBtn();
+            openDuplicateOrderWarningModal(dupInfo, () => {
+              handleCheckout(subtotal, discount, grandTotal, paidVal, debtVal, true);
+            });
+            return;
+          }
+        }
+
+        const createdCustObj = hasNewCustInfo ? {
           id: 'KH' + String(state.customers.length + 1).padStart(4, '0') + '-' + Date.now().toString().slice(-3),
-          name: posNewName.trim() || (posPhone.trim() ? ('Khách ' + posPhone.trim()) : ('Khách ' + posNewAddr.trim().slice(0, 28))),
-          phone: posPhone.trim(),
-          address: posNewAddr.trim(),
+          name: effectiveName,
+          phone: effectivePhone,
+          address: effectiveAddr,
           tier: 'Thường',
           points: 0,
           totalSpent: 0
+        } : null;
+
+        const orderId = 'HD-' + today.replace(/-/g, '') + '-' + String(state.orders.length + 1).padStart(4, '0') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase();
+        const time = nowTimeStr();
+
+        const newOrder = {
+          id: orderId,
+          date: today,
+          time,
+          customerId: existingCust ? existingCust.id : (createdCustObj ? createdCustObj.id : ''),
+          customerName: effectiveName,
+          phone: effectivePhone,
+          address: effectiveAddr,
+          staffName: role.short,
+          subtotal,
+          discount,
+          total: grandTotal,
+          paidAmount: Math.min(grandTotal, paidVal),
+          paymentMethod: debtVal > 0 ? `${posPaymentMethod} (Ghi nợ)` : posPaymentMethod,
+          note: posNote.trim(),
+          items: previewItems
         };
-        state.customers.unshift(createdCustObj);
-        posCustomerId = createdCustObj.id;
-      }
-      if (debtVal > 0 && !posCustomerId) {
-        showToast('Vui lòng nhập SĐT / chọn khách hàng để ghi công nợ!', 'warning');
-        return;
-      }
 
-      const role = getRole();
-      const today = (role.canAdmin && posOrderDate) ? posOrderDate : nowDateStr();
-      const orderId = 'HD-' + today.replace(/-/g, '') + '-' + String(state.orders.length + 1).padStart(4, '0') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase();
-      const time = nowTimeStr();
-      const cust = state.customers.find(c => c.id === posCustomerId);
-      const editedAddrEl = document.getElementById('posEditCustAddrInput');
-      if (cust && editedAddrEl) {
-        const trimmedAddr = editedAddrEl.value.trim();
-        if (trimmedAddr !== (cust.address || '')) {
-          cust.address = trimmedAddr;
-          pushCloudEvent('update_customer', { customerId: cust.id, address: cust.address });
-        }
-      }
-
-      const orderItems = [];
-      posCart.forEach(c => {
-        const p = state.products.find(x => x.id === c.productId);
-        if (!p) return;
-        const unitPrice = c.customPrice !== undefined ? c.customPrice : p.sellPrice;
-        if (unitPrice > 0) p.sellPrice = unitPrice;
-        if (p.hasSerial) {
-          p.serials = p.serials.filter(s => !c.serials.includes(s.code));
-        } else {
-          p.stock = Math.max(0, (Number(p.stock) || 0) - c.qty);
-        }
-        orderItems.push({
-          productId: p.id,
-          sku: p.sku,
-          name: p.name,
-          hasSerial: p.hasSerial,
-          qty: c.qty,
-          unitPrice,
-          costPrice: p.costPrice,
-          serials: [...c.serials],
-          warrantyMonths: p.warrantyMonths
-        });
-      });
-
-      if (cust) {
-        cust.totalSpent += grandTotal;
-        cust.points += calcEarnedPoints(grandTotal);
-        cust.tier = calcCustomerTier(cust.totalSpent);
-      }
-
-      const newOrder = {
-        id: orderId,
-        date: today,
-        time,
-        customerId: cust ? cust.id : '',
-        customerName: cust ? cust.name : 'Khách lẻ',
-        phone: cust ? cust.phone : '',
-        address: cust ? cust.address : '',
-        staffName: role.short,
-        subtotal,
-        discount,
-        total: grandTotal,
-        paidAmount: Math.min(grandTotal, paidVal),
-        paymentMethod: debtVal > 0 ? `${posPaymentMethod} (Ghi nợ)` : posPaymentMethod,
-        note: posNote.trim(),
-        items: orderItems
-      };
-
-      if (getSheetApiUrl()) {
-        const cloudRes = await pushCloudEvent('sale', { order: newOrder, newCustomer: createdCustObj || null }, true);
-        if (!cloudRes.ok) {
-          if (cloudRes.error === 'SERIAL_ALREADY_SOLD') {
-            playBeep(false);
-            showToast(`Cảnh báo: Serial ${cloudRes.serial} vừa được nhân viên khác bán trên Google Sheet!`, 'error');
-            await pullFromCloud(true);
+        if (getSheetApiUrl()) {
+          const cloudRes = await pushCloudEvent('sale', { order: newOrder, newCustomer: createdCustObj || null }, true);
+          if (!cloudRes.ok) {
+            if (cloudRes.error === 'SERIAL_ALREADY_SOLD') {
+              playBeep(false);
+              showToast(`Cảnh báo: Serial ${cloudRes.serial} vừa được nhân viên khác bán trên Google Sheet!`, 'error');
+              await pullFromCloud(true);
+              return;
+            }
+            showToast(cloudRes.error || 'Không thể đồng bộ đơn lên Google Sheet (kiểm tra mạng)!', 'error');
             return;
           }
-          showToast(cloudRes.error || 'Không thể đồng bộ đơn lên Google Sheet (kiểm tra mạng)!', 'error');
-          return;
         }
-      }
-      state.orders.unshift(newOrder);
-      addLog('Bán hàng', `Tạo đơn ${orderId} - Khách: ${newOrder.customerName} - Tổng: ${fmtVND(grandTotal)}${debtVal > 0 ? ` (Nợ ${fmtVND(debtVal)})` : ''}`);
 
-      if (posDrafts.length > 1) {
-        posDrafts.splice(activePosDraftIdx, 1);
-        loadDraftToGlobals(Math.min(activePosDraftIdx, posDrafts.length - 1));
-      } else {
-        posDrafts[0] = createEmptyDraft(1);
-        loadDraftToGlobals(0);
+        // Chỉ trừ kho & ghi khách hàng sau khi đã đồng bộ/xác nhận thành công
+        if (createdCustObj) {
+          state.customers.unshift(createdCustObj);
+          posCustomerId = createdCustObj.id;
+        }
+        const cust = existingCust || createdCustObj;
+        if (existingCust && editedAddrEl && effectiveAddr !== (existingCust.address || '')) {
+          existingCust.address = effectiveAddr;
+          pushCloudEvent('update_customer', { customerId: existingCust.id, address: existingCust.address });
+        }
+        posCart.forEach(c => {
+          const p = state.products.find(x => x.id === c.productId);
+          if (!p) return;
+          const unitPrice = c.customPrice !== undefined ? c.customPrice : p.sellPrice;
+          if (unitPrice > 0) p.sellPrice = unitPrice;
+          if (p.hasSerial) {
+            p.serials = p.serials.filter(s => !c.serials.includes(s.code));
+          } else {
+            p.stock = Math.max(0, (Number(p.stock) || 0) - c.qty);
+          }
+        });
+        if (cust) {
+          cust.totalSpent += grandTotal;
+          cust.points += calcEarnedPoints(grandTotal);
+          cust.tier = calcCustomerTier(cust.totalSpent);
+        }
+
+        state.orders.unshift(newOrder);
+        addLog('Bán hàng', `Tạo đơn ${orderId} - Khách: ${newOrder.customerName} - Tổng: ${fmtVND(grandTotal)}${debtVal > 0 ? ` (Nợ ${fmtVND(debtVal)})` : ''}`);
+
+        if (posDrafts.length > 1) {
+          posDrafts.splice(activePosDraftIdx, 1);
+          loadDraftToGlobals(Math.min(activePosDraftIdx, posDrafts.length - 1));
+        } else {
+          posDrafts[0] = createEmptyDraft(1);
+          loadDraftToGlobals(0);
+        }
+        posSearch = '';
+        saveState();
+        renderAll();
+        showToast(`Đã tạo đơn ${orderId} thành công!`);
+        openInvoiceModal(newOrder);
+      } finally {
+        if (isSubmittingOrder) unlockCheckoutBtn();
       }
-      posSearch = '';
-      saveState();
-      renderAll();
-      showToast(`Đã tạo đơn ${orderId} thành công!`);
-      openInvoiceModal(newOrder);
     }
 
     function prepareInvoicePrint() {
@@ -3555,10 +3707,11 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
       }
 
       const calcImpItemLine = (it) => {
-        const raw = (Number(it.qty) || 0) * (Number(it.unitCost) || 0);
+        const qty = Number(it.qty) || 0;
+        const raw = qty * (Number(it.unitCost) || 0);
         const dType = it.discType === 'pct' ? 'pct' : 'vnd';
         const dVal = Math.max(0, Number(it.discVal) || 0);
-        const discVnd = dType === 'pct' ? Math.round(raw * Math.min(100, dVal) / 100) : Math.min(raw, dVal);
+        const discVnd = dType === 'pct' ? Math.round(raw * Math.min(100, dVal) / 100) : Math.min(raw, dVal * qty);
         return { raw, discVnd, net: Math.max(0, raw - discVnd) };
       };
       const calcImpOrderDisc = (afterItemTotal) => {
@@ -3662,10 +3815,10 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
                         </div>
                       </div>
                       <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
-                        <span class="text-[11px] font-medium text-emerald-700 shrink-0">Chiết khấu</span>
+                        <span class="text-[11px] font-medium text-emerald-700 shrink-0">CK / 1 SP</span>
                         <div class="flex items-center gap-1.5 flex-1 justify-end">
                           <select data-draft-disc-type="${idx}" class="bg-white border border-emerald-200 rounded-lg px-1.5 py-1 text-[11px] font-semibold text-emerald-800">
-                            <option value="vnd" ${dType === 'vnd' ? 'selected' : ''}>VNĐ</option>
+                            <option value="vnd" ${dType === 'vnd' ? 'selected' : ''}>VNĐ/SP</option>
                             <option value="pct" ${dType === 'pct' ? 'selected' : ''}>%</option>
                           </select>
                           <input type="text" inputmode="${dType === 'pct' ? 'decimal' : 'numeric'}" value="${it.discVal ? (dType === 'pct' ? it.discVal : fmtMoneyInputVal(it.discVal)) : ''}" data-draft-disc-val="${idx}" placeholder="${dType === 'pct' ? 'VD: 5' : 'VD: 200.000'}" class="${dType === 'pct' ? '' : 'money-input '}w-28 bg-white border border-emerald-200 rounded-lg px-2 py-1 text-xs font-semibold text-emerald-800 text-right">
@@ -4468,7 +4621,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
                           <div class="font-semibold text-slate-900">${escapeHtml(it.name || '')}</div>
                           <div class="text-[11px] text-slate-400">Mã: ${escapeHtml(it.sku || '—')}${it.unit ? ` · ĐVT: ${escapeHtml(it.unit)}` : ''}</div>
                           ${(it.serials && it.serials.length) ? `<div class="inv-serial text-[11px] font-mono text-indigo-700 mt-0.5 break-all">Serial: ${it.serials.map(s => escapeHtml(s)).join(', ')}</div>` : ''}
-                          ${(isAdmin && discVnd > 0) ? `<div class="text-[11px] text-emerald-700 font-semibold mt-0.5">CK SP: -${fmtVND(discVnd)}${it.discType === 'pct' ? ` (${it.discVal}%)` : ''} · Giá sau CK: ${fmtVND(effUnit)}</div>` : ''}
+                          ${(isAdmin && discVnd > 0) ? `<div class="text-[11px] text-emerald-700 font-semibold mt-0.5">CK SP: -${fmtVND(discVnd)}${it.discType === 'pct' ? ` (${it.discVal}%)` : (qty > 1 && Number(it.discVal) > 0 ? ` (${fmtVND(it.discVal)} × ${qty})` : '')} · Giá sau CK: ${fmtVND(effUnit)}</div>` : ''}
                         </td>
                         <td class="py-2.5 px-2 text-center font-bold align-top">${qty}</td>
                         ${isAdmin ? `
@@ -4597,10 +4750,10 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
                 <input id="aiImpCost" type="text" inputmode="numeric" placeholder="0" class="money-input w-full text-sm font-bold bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
               </div>
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Chiết khấu SP (nếu có)</label>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Chiết khấu / 1 SP (nếu có)</label>
                 <div class="flex gap-1.5">
                   <select id="aiImpDiscType" class="text-xs font-semibold bg-white border border-slate-200 rounded-xl px-2 py-2">
-                    <option value="vnd">VNĐ</option>
+                    <option value="vnd">VNĐ/SP</option>
                     <option value="pct">%</option>
                   </select>
                   <input id="aiImpDiscVal" type="text" inputmode="numeric" placeholder="0" class="money-input flex-1 min-w-0 text-sm font-semibold bg-emerald-50/50 border border-emerald-200 rounded-xl px-3 py-2 text-emerald-800">
@@ -4661,7 +4814,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         const dVal = discType === 'pct'
           ? Math.min(100, Math.max(0, parseFloat(String(dvIn.value).replace(',', '.')) || 0))
           : Math.max(0, parseMoneyVal(dvIn.value));
-        const dVnd = discType === 'pct' ? Math.round(raw * dVal / 100) : Math.min(raw, dVal);
+        const dVnd = discType === 'pct' ? Math.round(raw * dVal / 100) : Math.min(raw, dVal * qty);
         const net = Math.max(0, raw - dVnd);
         prevEl.textContent = fmtVND(net);
         saveBtn.disabled = qty <= 0;
@@ -4763,7 +4916,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
         const discVal = discType === 'pct'
           ? Math.min(100, Math.max(0, parseFloat(String(dvIn.value).replace(',', '.')) || 0))
           : Math.max(0, parseMoneyVal(dvIn.value));
-        const discountVnd = discType === 'pct' ? Math.round(rawCost * discVal / 100) : Math.min(rawCost, discVal);
+        const discountVnd = discType === 'pct' ? Math.round(rawCost * discVal / 100) : Math.min(rawCost, discVal * qty);
         const netCost = Math.max(0, rawCost - discountVnd);
         const effUnitCost = qty > 0 ? Math.round(netCost / qty) : unitCost;
         const addedAt = new Date().toISOString();
@@ -4804,7 +4957,7 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
             sameLine.qty = (Number(sameLine.qty) || 0) + qty;
           }
           const sRaw = sameLine.qty * unitCost;
-          const sDisc = discType === 'pct' ? Math.round(sRaw * discVal / 100) : Math.min(sRaw, Number(sameLine.discountVnd || 0) + discountVnd);
+          const sDisc = discType === 'pct' ? Math.round(sRaw * discVal / 100) : Math.min(sRaw, discVal * sameLine.qty);
           sameLine.rawCost = sRaw;
           sameLine.discountVnd = sDisc;
           sameLine.netCost = Math.max(0, sRaw - sDisc);
@@ -4883,10 +5036,11 @@ wrap.querySelectorAll('.view-prod-detail-btn').forEach(b => {
       if (!imp) return;
 
       const calcLine = (it, newUnitCost) => {
-        const raw = (Number(it.qty) || 0) * (Number(newUnitCost) || 0);
+        const qty = Number(it.qty) || 0;
+        const raw = qty * (Number(newUnitCost) || 0);
         const dType = it.discType === 'pct' ? 'pct' : 'vnd';
         const dVal = Math.max(0, Number(it.discVal) || 0);
-        const discVnd = dType === 'pct' ? Math.round(raw * Math.min(100, dVal) / 100) : Math.min(raw, dVal);
+        const discVnd = dType === 'pct' ? Math.round(raw * Math.min(100, dVal) / 100) : Math.min(raw, dVal * qty);
         return { raw, discVnd, net: Math.max(0, raw - discVnd) };
       };
 
