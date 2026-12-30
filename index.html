@@ -1793,17 +1793,41 @@ function jsonOut(obj) {
       });
 
       document.getElementById('resetDemoBtn').addEventListener('click', () => {
+        if (!getRole().canAdmin) {
+          showToast('Chỉ Chủ cửa hàng (Admin) mới có quyền khôi phục dữ liệu gốc!', 'error');
+          return;
+        }
         openModal({
-          title: 'Khôi phục dữ liệu gốc từ Google Sheets',
+          title: '⚠️ Khôi phục dữ liệu gốc (Cần mật khẩu Admin)',
           maxWidth: 'max-w-md',
-          bodyHtml: `<p class="text-sm text-slate-600">Thao tác này sẽ khôi phục toàn bộ sản phẩm, Serial, khách hàng và đơn hàng về dữ liệu gốc đã đồng bộ từ Google Sheets Điện máy Đức Tin. Bạn có chắc muốn tiếp tục?</p>`,
+          bodyHtml: `
+            <div class="space-y-3">
+              <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 leading-relaxed">
+                Thao tác này sẽ <b>xóa các thay đổi hiện tại trên máy</b> và đưa toàn bộ sản phẩm, Serial, khách hàng và đơn hàng về dữ liệu gốc. Nên xuất file sao lưu <b>.json</b> trước khi thực hiện.
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Nhập mật khẩu / mã PIN Chủ cửa hàng (Admin) để xác nhận</label>
+                <input id="resetAdminPinInput" type="password" inputmode="numeric" autocomplete="off" placeholder="Nhập mã PIN Admin..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-sm font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-rose-500">
+              </div>
+            </div>
+          `,
           footerHtml: `
             <button id="cancelResetBtn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-200/70">Hủy</button>
-            <button id="confirmResetBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700">Khôi phục</button>
+            <button id="confirmResetBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700">Xác nhận khôi phục</button>
           `
         });
+        const pinIn = document.getElementById('resetAdminPinInput');
+        if (pinIn) setTimeout(() => pinIn.focus(), 50);
         document.getElementById('cancelResetBtn').onclick = closeModal;
-        document.getElementById('confirmResetBtn').onclick = async () => {
+        const doReset = async () => {
+          const pin = (pinIn ? pinIn.value : '').trim();
+          const expected = (state.pinCodes && state.pinCodes.owner) ? state.pinCodes.owner : '8888';
+          if (!pin || pin !== expected) {
+            playBeep(false);
+            showToast('Sai mật khẩu Admin! Không thể khôi phục dữ liệu gốc.', 'error');
+            if (pinIn) { pinIn.value = ''; pinIn.focus(); }
+            return;
+          }
           state = await decodeSeed();
           posCart = [];
           auditActualMap = {};
@@ -1812,6 +1836,8 @@ function jsonOut(obj) {
           renderAll();
           showToast('Đã khôi phục dữ liệu gốc Điện máy Đức Tin');
         };
+        document.getElementById('confirmResetBtn').onclick = doReset;
+        if (pinIn) pinIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') doReset(); });
       });
     }
 
@@ -1821,6 +1847,8 @@ function jsonOut(obj) {
       document.getElementById('mobileRoleLabel').textContent = role.short;
       document.getElementById('roleBadgeText').textContent = role.id === 'owner' ? 'Admin' : role.id === 'cashier' ? 'Thu ngân' : 'Kho';
       document.getElementById('roleDesc').textContent = role.desc;
+      const resetBtnEl = document.getElementById('resetDemoBtn');
+      if (resetBtnEl) resetBtnEl.classList.toggle('hidden', !role.canAdmin);
 
       const navEl = document.getElementById('mainNav');
       navEl.innerHTML = NAV_ITEMS.map(item => {
@@ -6147,70 +6175,170 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
         b.addEventListener('click', () => { orderFilter = b.dataset.f; orderPage = 1; renderOrders(container); lucide.createIcons(); });
       });
     }
+    function downloadCsvFile(filename, headers, rows) {
+      const escCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const csv = '\uFEFF' + [headers.map(escCell).join(','), ...rows.map(r => r.map(escCell).join(','))].join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    let warFromDate = '';
+    let warToDate = '';
+    let warOnlySerial = false;
+    let warActFilter = 'all';
+
     function renderWarranty(container) {
+      const quickPresets = ['Tủ lạnh Toshiba', 'Tivi Samsung', 'Tivi LG', 'Máy giặt LG', 'Máy giặt Toshiba', 'Điều hòa', 'Tủ lạnh', 'Tivi', 'Tủ đông'];
       container.innerHTML = `
         <div class="space-y-4">
-          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs">
-            <label class="block text-sm font-bold text-slate-900 mb-2">Tra cứu bảo hành điện tử (${state.orders.length.toLocaleString('vi-VN')} đơn hàng lịch sử)</label>
-            <div class="relative max-w-xl">
-              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-              <input id="warrantyInput" type="text" value="${warrantyQuery}" placeholder="Nhập SĐT (VD: 0848686767), mã Serial, tên khách hoặc tên SP..." class="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <div class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-xs space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-sm font-bold text-slate-900">Tra cứu & Lọc kích hoạt bảo hành (${state.orders.length.toLocaleString('vi-VN')} đơn hàng)</label>
+              <button type="button" id="warExportCsvBtn" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 inline-flex items-center gap-1.5">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i> Xuất Excel (CSV) đang lọc
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end">
+              <div class="lg:col-span-5 relative">
+                <label class="block text-[11px] font-semibold text-slate-500 mb-1">Tìm theo tên SP / hãng / Serial / SĐT / khách</label>
+                <div class="relative">
+                  <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+                  <input id="warrantyInput" type="text" value="${escapeHtml(warrantyQuery)}" placeholder="VD: tủ lạnh toshiba, tivi samsung, SĐT, Serial..." class="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+              </div>
+              <div class="lg:col-span-2">
+                <label class="block text-[11px] font-semibold text-slate-500 mb-1">Từ ngày</label>
+                <input id="warFromDateInput" type="date" value="${warFromDate}" class="w-full px-2.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              </div>
+              <div class="lg:col-span-2">
+                <label class="block text-[11px] font-semibold text-slate-500 mb-1">Đến ngày</label>
+                <input id="warToDateInput" type="date" value="${warToDate}" class="w-full px-2.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              </div>
+              <div class="lg:col-span-3">
+                <label class="block text-[11px] font-semibold text-slate-500 mb-1">Trạng thái kích hoạt BH</label>
+                <select id="warActFilterSelect" class="w-full px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  <option value="all" ${warActFilter === 'all' ? 'selected' : ''}>Tất cả trạng thái</option>
+                  <option value="pending" ${warActFilter === 'pending' ? 'selected' : ''}>Chưa kích hoạt BH</option>
+                  <option value="done" ${warActFilter === 'done' ? 'selected' : ''}>Đã kích hoạt BH</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[11px] text-slate-400 font-medium mr-0.5">Lọc nhanh:</span>
+                ${quickPresets.map(lbl => `
+                  <button type="button" data-war-preset="${lbl}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${warrantyQuery.trim().toLowerCase() === lbl.toLowerCase() ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700'}">${lbl}</button>
+                `).join('')}
+                ${(warrantyQuery || warFromDate || warToDate || warActFilter !== 'all' || warOnlySerial) ? `<button type="button" id="warClearFilterBtn" class="px-2.5 py-1 rounded-full text-[11px] font-semibold text-rose-600 hover:underline">Xóa lọc</button>` : ''}
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <button type="button" data-war-days="7" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200 text-[11px]">7 ngày</button>
+                <button type="button" data-war-days="30" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200 text-[11px]">30 ngày</button>
+                <button type="button" data-war-days="month" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200 text-[11px]">Tháng này</button>
+                <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer ml-1">
+                  <input id="warOnlySerialCb" type="checkbox" ${warOnlySerial ? 'checked' : ''} class="rounded text-indigo-600 focus:ring-indigo-500">
+                  Chỉ hàng có Serial
+                </label>
+              </div>
             </div>
           </div>
 
           <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div id="warSummaryBar" class="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600"></div>
             <div id="warrantyResultsWrap"></div>
           </div>
         </div>
       `;
+      lucide.createIcons({ nodes: [container] });
+
+      let lastFilteredResults = [];
+      const computeResults = () => {
+        const q = warrantyQuery.trim();
+        const hasFilter = !!(q || warFromDate || warToDate || warOnlySerial || warActFilter !== 'all');
+        const results = [];
+        const today = new Date();
+
+        for (const o of state.orders) {
+          if (warFromDate && (!o.date || o.date < warFromDate)) continue;
+          if (warToDate && (!o.date || o.date > warToDate)) continue;
+          const custObj = o.customerId ? state.customers.find(c => c.id === o.customerId) : null;
+          const phone = o.phone || (custObj ? custObj.phone : '') || '';
+          const addr = o.address || (custObj ? custObj.address : '') || '';
+          const items = o.items || [];
+          for (let itemIdx = 0; itemIdx < items.length; itemIdx++) {
+            const it = items[itemIdx];
+            const snStr = (it.serials || []).join(', ');
+            const hasRealSerial = !!(snStr && !isNonSerialCode(snStr));
+            if (warOnlySerial && !hasRealSerial) continue;
+            const isActivated = !!it.warrantyActivated;
+            if (warActFilter === 'pending' && isActivated) continue;
+            if (warActFilter === 'done' && !isActivated) continue;
+            if (q) {
+              const hay = `${snStr} ${o.id} ${o.customerName} ${phone} ${addr} ${it.name} ${it.sku || ''} ${o.note || ''}`;
+              if (!fuzzyMatch(hay, q)) continue;
+            }
+            const buyDate = new Date(o.date);
+            let expStr = '-', isValid = true;
+            if (!isNaN(buyDate.getTime())) {
+              const expDate = new Date(buyDate);
+              expDate.setMonth(expDate.getMonth() + (it.warrantyMonths || 12));
+              isValid = expDate >= today;
+              expStr = expDate.toISOString().slice(0, 10);
+            }
+            results.push({
+              serial: hasRealSerial ? snStr : 'Không Serial',
+              hasRealSerial,
+              orderId: o.id,
+              itemIdx,
+              sku: it.sku || '',
+              qty: Number(it.qty) || 1,
+              product: it.name,
+              customer: o.customerName,
+              phone,
+              address: addr,
+              buyDate: o.date,
+              months: it.warrantyMonths || 12,
+              expDate: expStr,
+              isValid,
+              warrantyActivated: isActivated,
+              warrantyActivatedAt: it.warrantyActivatedAt || '',
+              note: o.note || ''
+            });
+            if (!hasFilter && results.length >= 200) break;
+          }
+          if (!hasFilter && results.length >= 200) break;
+        }
+        return results;
+      };
 
       const renderWarrantyResults = () => {
         const wrap = document.getElementById('warrantyResultsWrap');
+        const sumBar = document.getElementById('warSummaryBar');
         if (!wrap) return;
-      const q = warrantyQuery.trim().toLowerCase();
-      const results = [];
-      const today = new Date();
-
-      for (const o of state.orders) {
-        const custObj = o.customerId ? state.customers.find(c => c.id === o.customerId) : null;
-        const phone = o.phone || (custObj ? custObj.phone : '') || '';
-        const addr = o.address || (custObj ? custObj.address : '') || '';
-        for (const it of o.items) {
-          const snStr = (it.serials || []).join(', ');
-          if (q) {
-            const hay = `${snStr} ${o.id} ${o.customerName} ${phone} ${addr} ${it.name} ${it.sku || ''} ${o.note || ''}`;
-            if (!fuzzyMatch(hay, warrantyQuery)) continue;
-          }
-          const buyDate = new Date(o.date);
-          let expStr = '-', isValid = true;
-          if (!isNaN(buyDate.getTime())) {
-            const expDate = new Date(buyDate);
-            expDate.setMonth(expDate.getMonth() + (it.warrantyMonths || 12));
-            isValid = expDate >= today;
-            expStr = expDate.toISOString().slice(0, 10);
-          }
-          results.push({
-            serial: (snStr && !isNonSerialCode(snStr)) ? snStr : 'Không Serial',
-            orderId: o.id,
-            product: it.name,
-            customer: o.customerName,
-            phone,
-            address: addr,
-            buyDate: o.date,
-            months: it.warrantyMonths || 12,
-            expDate: expStr,
-            isValid,
-            note: o.note || ''
-          });
-          if (!q && results.length >= 200) break;
+        const results = computeResults();
+        lastFilteredResults = results;
+        const doneCount = results.filter(r => r.warrantyActivated).length;
+        const pendingCount = results.length - doneCount;
+        if (sumBar) {
+          sumBar.innerHTML = `
+            <div>Hiển thị <b>${results.length.toLocaleString('vi-VN')}</b> máy/dòng hàng khớp bộ lọc</div>
+            <div class="flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-semibold">Chưa kích hoạt: ${pendingCount}</span>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">Đã kích hoạt: ${doneCount}</span>
+            </div>
+          `;
         }
-        if (!q && results.length >= 200) break;
-      }
 
-      const totalPages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
-      if (warrantyPage > totalPages) warrantyPage = 1;
-      const paged = results.slice((warrantyPage - 1) * PAGE_SIZE, warrantyPage * PAGE_SIZE);
-
+        const totalPages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
+        if (warrantyPage > totalPages) warrantyPage = 1;
+        const paged = results.slice((warrantyPage - 1) * PAGE_SIZE, warrantyPage * PAGE_SIZE);
 
         wrap.innerHTML = `<div class="overflow-x-auto">
               <table class="w-full text-sm text-left">
@@ -6221,7 +6349,7 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
                     <th class="px-4 py-3">Khách hàng</th>
                     <th class="px-4 py-3">Ngày mua</th>
                     <th class="px-4 py-3">Hết hạn BH</th>
-                    <th class="px-4 py-3 text-right">Trạng thái</th>
+                    <th class="px-4 py-3 text-right">Kích hoạt BH</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
@@ -6230,24 +6358,31 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
                     : paged.map(r => `
                       <tr class="hover:bg-slate-50/70">
                         <td class="px-4 py-3">
-                          <div class="font-mono font-bold text-indigo-700 text-xs">${r.serial}</div>
+                          <div class="flex items-center gap-1.5">
+                            <span class="font-mono font-bold text-indigo-700 text-xs break-all">${escapeHtml(r.serial)}</span>
+                            ${r.hasRealSerial ? `<button type="button" data-copy-sn="${escapeHtml(r.serial)}" class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 hover:bg-indigo-100 text-[10px] font-semibold shrink-0" title="Copy Serial">Copy</button>` : ''}
+                          </div>
                           <div class="text-xs text-slate-400">${r.orderId}</div>
                         </td>
                         <td class="px-4 py-3">
-                          <div class="font-medium text-slate-900">${r.product}</div>
-                          ${r.note ? `<div class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 mt-1 inline-block">📝 Ghi chú: ${r.note}</div>` : ''}
+                          <div class="font-medium text-slate-900">${escapeHtml(r.product)}${r.qty > 1 ? ` <span class="text-xs text-slate-500">(x${r.qty})</span>` : ''}</div>
+                          ${r.note ? `<div class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 mt-1 inline-block">📝 ${escapeHtml(r.note)}</div>` : ''}
                         </td>
                         <td class="px-4 py-3">
-                          <div class="font-medium text-slate-800">${r.customer}</div>
-                          <div class="text-xs text-slate-500">${r.phone || '-'}</div>
-                          ${r.address ? `<div class="text-[11px] text-slate-500 mt-0.5">📍 ${r.address}</div>` : ''}
+                          <div class="font-medium text-slate-800">${escapeHtml(r.customer)}</div>
+                          <div class="text-xs text-slate-500">${escapeHtml(r.phone || '-')}</div>
+                          ${r.address ? `<div class="text-[11px] text-slate-500 mt-0.5">📍 ${escapeHtml(r.address)}</div>` : ''}
                         </td>
-                        <td class="px-4 py-3 text-slate-600">${r.buyDate}</td>
-                        <td class="px-4 py-3 text-slate-600">${r.expDate} (${r.months}T)</td>
-                        <td class="px-4 py-3 text-right">
-                          <span class="px-2.5 py-1 rounded-full text-xs font-bold ${r.isValid ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">
-                            ${r.isValid ? 'Còn bảo hành' : 'Hết hạn'}
-                          </span>
+                        <td class="px-4 py-3 text-slate-600 whitespace-nowrap">${r.buyDate}</td>
+                        <td class="px-4 py-3 text-slate-600 whitespace-nowrap">
+                          <div>${r.expDate} (${r.months}T)</div>
+                          <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold ${r.isValid ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">${r.isValid ? 'Còn hạn' : 'Hết hạn'}</span>
+                        </td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap">
+                          <button type="button" data-toggle-war-act="${r.orderId}|${r.itemIdx}" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${r.warrantyActivated ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700' : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'}">
+                            ${r.warrantyActivated ? '✓ Đã kích hoạt' : 'Đánh dấu đã KH'}
+                          </button>
+                          ${r.warrantyActivated && r.warrantyActivatedAt ? `<div class="text-[10px] text-slate-400 mt-0.5">${r.warrantyActivatedAt}</div>` : ''}
                         </td>
                       </tr>
                     `).join('')
@@ -6256,8 +6391,32 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
               </table>
             </div>
             ${renderPagination(results.length, warrantyPage, 'war-page-btn')}`;
+
         wrap.querySelectorAll('.war-page-btn').forEach(b => {
           b.addEventListener('click', () => { warrantyPage = Number(b.dataset.page); renderWarrantyResults(); });
+        });
+        wrap.querySelectorAll('[data-copy-sn]').forEach(b => {
+          b.onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(b.getAttribute('data-copy-sn'));
+              showToast(`Đã copy Serial: ${b.getAttribute('data-copy-sn')}`);
+            } catch (e) {
+              showToast('Không thể copy tự động trên trình duyệt này.', 'warning');
+            }
+          };
+        });
+        wrap.querySelectorAll('[data-toggle-war-act]').forEach(b => {
+          b.onclick = async () => {
+            const [oid, idxStr] = b.getAttribute('data-toggle-war-act').split('|');
+            const ord = state.orders.find(o => o.id === oid);
+            if (!ord || !ord.items || !ord.items[Number(idxStr)]) return;
+            const it = ord.items[Number(idxStr)];
+            it.warrantyActivated = !it.warrantyActivated;
+            it.warrantyActivatedAt = it.warrantyActivated ? nowDateStr() : '';
+            await saveState();
+            renderWarrantyResults();
+            showToast(it.warrantyActivated ? `Đã đánh dấu kích hoạt BH cho ${it.name}!` : `Đã bỏ đánh dấu kích hoạt BH.`);
+          };
         });
       };
       renderWarrantyResults();
@@ -6268,6 +6427,55 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
         warrantyPage = 1;
         renderWarrantyResults();
       }, 120));
+      document.getElementById('warFromDateInput').addEventListener('change', (e) => { warFromDate = e.target.value; warrantyPage = 1; renderWarrantyResults(); });
+      document.getElementById('warToDateInput').addEventListener('change', (e) => { warToDate = e.target.value; warrantyPage = 1; renderWarrantyResults(); });
+      document.getElementById('warActFilterSelect').addEventListener('change', (e) => { warActFilter = e.target.value; warrantyPage = 1; renderWarrantyResults(); });
+      document.getElementById('warOnlySerialCb').addEventListener('change', (e) => { warOnlySerial = e.target.checked; warrantyPage = 1; renderWarrantyResults(); });
+      container.querySelectorAll('[data-war-preset]').forEach(b => {
+        b.onclick = () => {
+          const val = b.getAttribute('data-war-preset');
+          warrantyQuery = warrantyQuery.trim().toLowerCase() === val.toLowerCase() ? '' : val;
+          warrantyPage = 1;
+          renderWarranty(container);
+        };
+      });
+      container.querySelectorAll('[data-war-days]').forEach(b => {
+        b.onclick = () => {
+          const mode = b.getAttribute('data-war-days');
+          const d = new Date();
+          warToDate = nowDateStr();
+          if (mode === 'month') {
+            warFromDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+          } else {
+            d.setDate(d.getDate() - Number(mode));
+            warFromDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          }
+          warrantyPage = 1;
+          renderWarranty(container);
+        };
+      });
+      const clrBtn = document.getElementById('warClearFilterBtn');
+      if (clrBtn) {
+        clrBtn.onclick = () => {
+          warrantyQuery = '';
+          warFromDate = '';
+          warToDate = '';
+          warActFilter = 'all';
+          warOnlySerial = false;
+          warrantyPage = 1;
+          renderWarranty(container);
+        };
+      }
+      document.getElementById('warExportCsvBtn').onclick = () => {
+        if (!lastFilteredResults.length) { showToast('Không có dữ liệu để xuất!', 'warning'); return; }
+        const headers = ['Mã đơn', 'Ngày mua', 'Tên khách hàng', 'SĐT', 'Địa chỉ', 'Mã SP', 'Tên sản phẩm', 'Số lượng', 'Mã Serial', 'Bảo hành (tháng)', 'Hết hạn BH', 'Trạng thái kích hoạt', 'Ngày kích hoạt', 'Ghi chú'];
+        const rows = lastFilteredResults.map(r => [
+          r.orderId, r.buyDate, r.customer, r.phone, r.address, r.sku, r.product, r.qty, r.serial, r.months, r.expDate,
+          r.warrantyActivated ? 'Đã kích hoạt' : 'Chưa kích hoạt', r.warrantyActivatedAt || '', r.note
+        ]);
+        downloadCsvFile(`kich-hoat-bao-hanh-duc-tin-${nowDateStr()}.csv`, headers, rows);
+        showToast(`Đã xuất ${rows.length} dòng ra file Excel (CSV)!`);
+      };
     }
 
     function renderCRM(container) {
@@ -6736,6 +6944,19 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
               ` : ''}
             </div>
 
+            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+              <div class="text-xs font-bold text-slate-800">Xuất file Excel (CSV) riêng từng thư mục <span class="font-normal text-slate-500">(mở thẳng bằng Excel, không lỗi font tiếng Việt)</span></div>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" id="expCsvProductsBtn" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700 inline-flex items-center gap-1.5">📦 Sản phẩm & Tồn kho (+ Serial)</button>
+                <button type="button" id="expCsvOrdersBtn" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700 inline-flex items-center gap-1.5">🧾 Đơn hàng & Công nợ</button>
+                <button type="button" id="expCsvCustomersBtn" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700 inline-flex items-center gap-1.5">👥 Khách hàng</button>
+                ${role.canAdmin ? `
+                  <button type="button" id="expCsvSuppliersBtn" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700 inline-flex items-center gap-1.5">🏢 Nhà cung cấp</button>
+                  <button type="button" id="expCsvImportsBtn" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700 inline-flex items-center gap-1.5">🚚 Phiếu nhập kho</button>
+                ` : ''}
+              </div>
+            </div>
+
             ${role.canAdmin ? `
               <div class="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div class="text-xs text-amber-900">
@@ -6810,6 +7031,88 @@ wrap.querySelectorAll('.view-inv-btn').forEach(b => {
         } catch (err) {
           showToast('Lỗi khi xuất file sao lưu!', 'error');
         }
+      };
+
+      const expProdBtn = document.getElementById('expCsvProductsBtn');
+      if (expProdBtn) expProdBtn.onclick = () => {
+        const isAdmin = getRole().canAdmin;
+        const headers = ['Mã SP (SKU)', 'Tên sản phẩm', 'Loại quản lý', 'ĐVT', ...(isAdmin ? ['Giá nhập'] : []), 'Giá bán', 'Số lượng tồn', 'Định mức cảnh báo', 'Bảo hành (tháng)', 'Danh sách Serial còn tồn'];
+        const rows = (state.products || []).map(p => {
+          const inStockSerials = p.hasSerial ? (p.serials || []).filter(s => s.status === 'in_stock').map(s => s.code) : [];
+          const qty = p.hasSerial ? inStockSerials.length : (Number(p.stock) || 0);
+          return [
+            p.sku || '', p.name || '', p.hasSerial ? 'Có Serial' : 'Không Serial', p.unit || '',
+            ...(isAdmin ? [Number(p.costPrice) || 0] : []),
+            Number(p.sellPrice) || 0, qty, Number(p.minStock) || 0, Number(p.warrantyMonths) || 12,
+            inStockSerials.join(' | ')
+          ];
+        });
+        downloadCsvFile(`ton-kho-san-pham-duc-tin-${nowDateStr()}.csv`, headers, rows);
+        showToast(`Đã xuất ${rows.length} sản phẩm ra Excel (CSV)!`);
+      };
+
+      const expOrdBtn = document.getElementById('expCsvOrdersBtn');
+      if (expOrdBtn) expOrdBtn.onclick = () => {
+        const headers = ['Mã đơn', 'Ngày bán', 'Giờ bán', 'Nhân viên', 'Khách hàng', 'SĐT', 'Địa chỉ', 'Mã SP', 'Tên sản phẩm', 'Serial', 'Số lượng', 'Đơn giá bán', 'Thành tiền SP', 'Giảm giá đơn', 'Tổng tiền đơn', 'Đã thanh toán', 'Còn nợ', 'Phương thức TT', 'Bảo hành (tháng)', 'Đã kích hoạt BH', 'Ghi chú'];
+        const rows = [];
+        (state.orders || []).forEach(o => {
+          const debt = Math.max(0, (Number(o.total) || 0) - (Number(o.paidAmount) || 0));
+          (o.items || []).forEach(it => {
+            rows.push([
+              o.id, o.date || '', o.time || '', o.staffName || '', o.customerName || '', o.phone || '', o.address || '',
+              it.sku || '', it.name || '', (it.serials || []).join(' | '), Number(it.qty) || 0, Number(it.unitPrice) || 0,
+              (Number(it.qty) || 0) * (Number(it.unitPrice) || 0), Number(o.discount) || 0, Number(o.total) || 0,
+              Number(o.paidAmount) || 0, debt, o.paymentMethod || '', it.warrantyMonths || 12,
+              it.warrantyActivated ? 'Đã kích hoạt' : 'Chưa kích hoạt', o.note || ''
+            ]);
+          });
+        });
+        downloadCsvFile(`don-hang-ban-duc-tin-${nowDateStr()}.csv`, headers, rows);
+        showToast(`Đã xuất ${rows.length} dòng đơn hàng ra Excel (CSV)!`);
+      };
+
+      const expCustBtn = document.getElementById('expCsvCustomersBtn');
+      if (expCustBtn) expCustBtn.onclick = () => {
+        const headers = ['Mã KH', 'Tên khách hàng', 'SĐT', 'Địa chỉ', 'Hạng', 'Điểm tích lũy', 'Tổng đã mua'];
+        const rows = (state.customers || []).map(c => [
+          c.id || '', c.name || '', c.phone || '', c.address || '', c.tier || '', Number(c.points) || 0, Number(c.totalSpent) || 0
+        ]);
+        downloadCsvFile(`khach-hang-duc-tin-${nowDateStr()}.csv`, headers, rows);
+        showToast(`Đã xuất ${rows.length} khách hàng ra Excel (CSV)!`);
+      };
+
+      const expSupBtn = document.getElementById('expCsvSuppliersBtn');
+      if (expSupBtn) expSupBtn.onclick = () => {
+        const headers = ['Mã NCC', 'Tên nhà cung cấp', 'SĐT', 'Tổng đã nhập', 'Công nợ NCC'];
+        const rows = (state.suppliers || []).map(s => [
+          s.id || '', s.name || '', s.phone || '', Number(s.totalImported) || 0, Number(s.debt) || 0
+        ]);
+        downloadCsvFile(`nha-cung-cap-duc-tin-${nowDateStr()}.csv`, headers, rows);
+        showToast(`Đã xuất ${rows.length} nhà cung cấp ra Excel (CSV)!`);
+      };
+
+      const expImpBtn = document.getElementById('expCsvImportsBtn');
+      if (expImpBtn) expImpBtn.onclick = () => {
+        const headers = ['Mã phiếu', 'Ngày nhập', 'Nhà cung cấp', 'Mã SP', 'Tên sản phẩm', 'Serial', 'Số lượng', 'Đơn giá nhập', 'Loại CK SP', 'Giá trị CK SP', 'Tiền CK SP', 'Thành tiền sau CK', 'CK tổng đơn', 'Tổng phiếu nhập', 'Đã thanh toán NCC', 'Còn nợ NCC', 'Ghi chú'];
+        const rows = [];
+        (state.imports || []).forEach(imp => {
+          const debt = Math.max(0, (Number(imp.totalCost) || 0) - (Number(imp.paidAmount) || 0));
+          (imp.items || []).forEach(it => {
+            const qty = Number(it.qty) || 0;
+            const unitCost = Number(it.unitCost) || 0;
+            const raw = it.rawCost !== undefined ? Number(it.rawCost) : qty * unitCost;
+            const disc = Number(it.discountVnd) || 0;
+            const net = it.netCost !== undefined ? Number(it.netCost) : Math.max(0, raw - disc);
+            rows.push([
+              imp.id, imp.date || '', imp.supplierName || '', it.sku || '', it.name || '',
+              (it.serials || []).join(' | '), qty, unitCost, it.discType === 'pct' ? '%' : 'VNĐ/SP',
+              Number(it.discVal) || 0, disc, net, Number(imp.discount) || 0, Number(imp.totalCost) || 0,
+              Number(imp.paidAmount) || 0, debt, imp.note || ''
+            ]);
+          });
+        });
+        downloadCsvFile(`phieu-nhap-kho-duc-tin-${nowDateStr()}.csv`, headers, rows);
+        showToast(`Đã xuất ${rows.length} dòng phiếu nhập ra Excel (CSV)!`);
       };
 
       const impInput = document.getElementById('importFullBackupInput');
